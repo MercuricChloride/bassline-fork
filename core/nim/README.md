@@ -20,7 +20,7 @@ Whoever holds a track can revise what it holds, as a step of its own. `revise` t
 
 ## Materializing a dialect
 
-A node can hold a value or a live Nim object. Here a dialect reader recognises a three-member build record and makes its target available to Nim code. The live reading keeps the original form so it can be written out again.
+A node can hold a value or a live Nim object. Here a dialect reader recognises a three-member build record and makes its target available to Nim code. This one reifies to the record it was bound from, a choice the dialect makes: a live object can reify in any shape, and other forms could bind to it as well.
 
 ```nim
 import std/sequtils

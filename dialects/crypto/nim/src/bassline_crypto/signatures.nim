@@ -128,3 +128,18 @@ proc toKeypair*(n: sink Node): Keypair =
     kp
   else:
     refuse "not a keypair: " & $n
+
+type SignedTrack* = ref object of Track
+
+proc holds*(n: Node): bool =
+  # read in place, so what is signed isn't copied to check it. A live part
+  # can't be written, so a value holding one doesn't hold
+  matchValue n:
+  of "(signed $v $sig)":
+    try: sig.toSignature.holds(v)
+    except BasslineError: false
+  else:
+    false
+
+method keeps*(self: SignedTrack, n: Node): bool =
+  n.holds

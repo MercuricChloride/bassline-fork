@@ -25,16 +25,22 @@ A key is a durable identity. A reader that has seen a key before knows the same 
 
 How a key is held is the holder's own business. A keypair is never spoken.
 
-## On each axis
+## What it offers
 
-- **Readings.** Checking a signed value, and reading it as said by its key. Checking that a value is the one a digest names.
-- **Kinds of live object.** A checked signed value, holding what was said and the key that said it, which `reified` writes back as the signed value it came from.
-- **Kinds of track.** A track whose `keeps` admits only signed values that check. A jam is one: what is spoken on a jam is signed.
-- **Monitors.** A monitor that checks what a track admits and offers what holds, as checked values, to a track of its own.
+In [`nim`](nim), the package `bassline_crypto` over `core/nim` (`import bassline, bassline_crypto`):
+
+- **Checking a signature**, a proc, `holds`. _Needs_ a signed value, `(signed VALUE SIGNATURE)`, in a scheme the reader knows: `ed25519`, the standard one, which any language's Ed25519 checks, or `eddsa-blake2b`, which the jam's keys use. _Gives_ whether SIG checks against VALUE's CE under KEY, read in place without copying what is signed. _Limits:_ it says that key signed that value, and nothing more. A value with a live part doesn't hold, since what is checked is CE. A key of small order holds for nothing, though monocypher's own check would let anyone sign as one.
+- **A signed track**, a kind of track, `SignedTrack`. _Gives_ only signed values that hold, so a relay into one keeps what holds of what it relays. _Limits:_ it checks each value as it is offered, a repeat as well.
+- **Checking a digest**, procs, `digest` and `verifies`. _Needs_ a value and `(digest ALGO HASH)`, in `blake2b`, `sha256` or `keccak256`. _Gives_ the digest of a value, and whether a digest names one.
+- **Signing**, procs, `sign` and `signed`. _Needs_ a keypair. _Gives_ a signature over a value's CE, or the value signed.
+- **Keys**, procs, `newKeypair` (a seed drawn from `std/sysrand`) and `keypairFromSeed`, `ed25519` unless asked for another, and `publicKey`, a keypair's or a signature's. A keypair, `(keypair SCHEME SEED KEY)`, is the form a holder keeps a key in on its own machine, and is never spoken.
+- **Reading what is spoken**, conversions to host values: `toDigest`, `toPublicKey`, `toSignature`, `toSigned` and `toKeypair`, each refusing what isn't one, and `toNode` back. _Limits:_ a digest or signature in an algorithm or scheme it doesn't know reads, and doesn't verify.
+
+Monocypher 4.0.3 and its optional Ed25519 module are vendored in `nim/vendor` byte for byte as released, and nimcrypto comes from `deps/`. Its bytes agree with `legacy/blnim`'s, which its tests check.
 
 ## Implementations
 
-- [`nim`](nim) is the package `bassline_crypto` over `core/nim`: `import bassline, bassline_crypto`. It digests with `blake2b`, `sha256` and `keccak256` (nimcrypto), and signs and checks `ed25519` and `eddsa-blake2b` (monocypher 4.0.3 and its optional Ed25519 module, vendored in `nim/vendor` byte for byte as released). Its Ed25519 is the standard one, so any language's Ed25519 checks what it signs. `newKeypair` and `keypairFromSeed` make keys, `ed25519` unless asked for another, `publicKey` gives a keypair's or signature's key, and `digest`, `verifies`, `sign`, `signed` and `holds` do the work. `toNode` writes a digest, key, signature, signed value or keypair, and `toDigest`, `toPublicKey`, `toSignature`, `toSigned` and `toKeypair` read one, refusing what isn't one. A digest or signature in an algorithm or scheme it doesn't know reads, and doesn't verify. A keypair, `(keypair eddsa-blake2b SEED KEY)`, is the form the tools keep a key in on the holder's own machine. Its bytes agree with `legacy/blnim`'s, which its tests check. `checked` gives a `Checked`, a live node holding a signed value that holds, with its `value`, `signature` and `key`, or nil for anything else, and `holds` says whether a node is a signed value that holds, without copying what it signs. A `SignedTrack` keeps only what holds, and a `Checker(into: TRACK)` offers what holds on the track it watches to TRACK, as checked values: what was there when it joined, each addition, and each revision that changes what a slot stands for.
+- [`nim`](nim), above.
 - `legacy/blnim/src/bl/lib/crypto` is the earlier implementation, which `bl jam serve` and `bl clave` (`tools/cli`) still run on.
 
 ```sh

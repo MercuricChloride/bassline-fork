@@ -12,9 +12,11 @@ what it has and then each as it comes, R the order it heard it in.
 --as NAME      the name it goes by (default jam)
 --key PATH     sign what the jam says itself with the keypair kept in PATH.
                Without it, a key is drawn for this run
---keep PATH    begin again on the jam kept in PATH, and keep it there, every
-               few seconds once it has grown, and on stopping. Without it,
-               nothing is kept past this run
+--keep PATH    begin again on the jam kept in PATH, what it told in rank
+               order, and add what it tells after, every few seconds once
+               it has grown and on stopping. It goes with --key, the key
+               the kept jam is stamped by. Without it, nothing is kept past
+               this run
 """
 
 proc fail(why: string) {.noreturn.} =
@@ -23,13 +25,33 @@ proc fail(why: string) {.noreturn.} =
 
 var stopping: bool
 
-proc save(jam: Jam, keep: string) {.gcsafe.} =
-  # written beside it and moved over it, so a stop partway through leaves the
-  # jam as it was last kept
+proc kept(path: string): Node =
+  # what a jam told, one record after another in rank order, as the jam it
+  # reifies to. A record cut short at the end, as by a stop partway through
+  # writing it, is cut from the file, so what is written next starts clean
+  let bytes = readFile(path)
+  var
+    reader = initReader()
+    pos, whole = 0
+    told: seq[Node]
+  while reader.readCE(bytes, pos):
+    told.add toNode(move reader.value)
+    whole = pos
+  if whole < bytes.len:
+    writeFile(path, bytes[0 ..< whole])
+  let list = List(told)
+  bl"!(jam $list)"
+
+proc save(jam: Jam, keep: string, saved: int) {.gcsafe.} =
+  # what the jam told since it was last kept, written after what is
   var ce: string
-  jam.reified.write(ce)
-  writeFile(keep & ".new", ce)
-  moveFile(keep & ".new", keep)
+  for i in saved ..< jam.len:
+    case jam[i]
+    of Present(n): n.write(ce)
+    of Absent: discard
+  let f = open(keep, fmAppend)
+  defer: f.close
+  f.write ce
 
 proc stop(sig: cint) {.noconv.} =
   stopping = true
@@ -62,6 +84,10 @@ proc main() =
     port =
       try: Port(parseInt(place[at + 1 .. ^1]))
       except ValueError: fail "a place is HOST:PORT, not " & place
+  if keep.len > 0 and keyPath.len == 0:
+    # keeping needs no key, but going on stamping a kept jam needs the one
+    # that stamped it, and a key drawn for this run is gone after it
+    fail "--keep goes with --key, so the jam kept can go on under the key that stamps it"
   let key =
     if keyPath.len > 0:
       let kp =
@@ -75,26 +101,30 @@ proc main() =
     else:
       # the jam's own clients read eddsa-blake2b alone
       newKeypair(EddsaBlake2b)
+  var saved = 0
   let jam =
     try:
       if keep.len > 0 and fileExists(keep):
-        var r = initReader()
-        var kept = r.readOne(readFile(keep)).toNode
-        kept.bindJam(key)
-        Jam(kept.asLive)
+        var told = kept(keep)
+        told.bindJam
+        let jam = Jam(told.asLive)
+        saved = jam.len
+        jam.resume(key)
+        jam
       else:
         newJam(Sym(name), key)
     except CatchableError as e: fail "can't begin the jam kept in " & keep & ": " & e.msg
   if keep.len > 0:
-    try: jam.save(keep)
+    try: jam.save(keep, saved)
     except CatchableError as e: fail "can't keep the jam in " & keep & ": " & e.msg
-    var (saved, savedAt) = (jam.len, epochTime())
+    var savedAt = epochTime()
+    saved = jam.len
     signal(SIGINT, stop)
     signal(SIGTERM, stop)
     addTimer(200, false, proc(fd: AsyncFD): bool {.gcsafe.} =
       if stopping or (jam.len != saved and epochTime() - savedAt >= 5):
         try:
-          jam.save(keep)
+          jam.save(keep, saved)
           (saved, savedAt) = (jam.len, epochTime())
         except CatchableError as e:
           stderr.writeLine "can't keep the jam in " & keep & ": " & e.msg
