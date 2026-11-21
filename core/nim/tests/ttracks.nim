@@ -135,3 +135,75 @@ suite "track writes":
     t.reviseIt: it.delete(0)
     check leaving.track.isNil
     check calls == 1
+
+type
+  Turns = ref object of Monitor
+    heard: seq[string]
+  Echo = ref object of Monitor
+  Late = ref object of Monitor
+    done: bool
+
+method added(self: Turns, i: int, entry: Entry) = self.heard.add "added " & $i
+method revised(self: Turns, swaps: openArray[Swap]) = self.heard.add "revised"
+method ended(self: Turns) = self.heard.add "ended"
+
+method added(self: Echo, i: int, entry: Entry) =
+  if entry == Present(n: bl"ping"):
+    self.track.add bl"pong"
+
+method ended(self: Late) =
+  if not self.done:
+    self.done = true
+    self.track.add bl"late"
+
+suite "turns":
+  test "a write outside a turn is a turn of its own":
+    let (t, m) = (Track(), Turns())
+    t.up m
+    t.add bl"a"
+    t.reviseIt:
+      it[0] = bl"b"
+    t.reviseIt:
+      it[0] = bl"b"                                      # changes nothing, tells no one
+    check m.heard == @["added 0", "ended", "revised", "ended"]
+
+  test "the writes in a turn each land as they are made, and the turn ends once after them":
+    let (t, m) = (Track(), Turns())
+    t.up m
+    t.turn:
+      check t.add(bl"a") == Contribution.Kept
+      t.add bl"b"
+      t.reviseIt:
+        it[0] = bl"c"
+      check t.len == 2
+    check m.heard == @["added 0", "added 1", "revised", "ended"]
+
+  test "what a hook adds lands before the turn ends":
+    let (t, m) = (Track(), Turns())
+    t.up Echo(), m
+    t.add bl"ping"
+    check m.heard == @["added 0", "added 1", "ended"]
+
+  test "a turn opened within a turn is part of it":
+    let (t, m) = (Track(), Turns())
+    t.up m
+    t.turn:
+      t.add bl"a"
+      t.turn:
+        t.add bl"b"
+    check m.heard == @["added 0", "added 1", "ended"]
+
+  test "what is added as a turn ends lands, and the turn ends again after it":
+    let (t, m) = (Track(), Turns())
+    t.up Late(), m
+    t.add bl"a"
+    check m.heard == @["added 0", "ended", "added 1", "ended"]
+
+  test "a turn whose body raises still ends, with what landed":
+    let (t, m) = (Track(), Turns())
+    t.up m
+    expect ValueError:
+      t.turn:
+        t.add bl"a"
+        raise newException(ValueError, "stopped partway")
+    check m.heard == @["added 0", "ended"] and t.len == 1

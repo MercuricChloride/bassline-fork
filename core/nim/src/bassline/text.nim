@@ -268,14 +268,23 @@ proc `$`*(self: Value): string =
 proc `$`*(self: Node): string =
   self.toBlText
 
+# the grammar is built once a thread, the first time it reads
+var
+  oneValue {.threadvar.}: TextParser[Node]
+  document {.threadvar.}: TextParser[seq[Node]]
+
 proc parse*(_: typedesc[Value], s: string): Value =
   ## the one value s spells
-  var r = basslineParser().parse(s)
+  if oneValue.isNil:
+    oneValue = basslineParser()
+  var r = oneValue.parse(s)
   var read = r.take
   move read.asValue
 
 proc parseMany*(_: typedesc[Value], s: string): seq[Value] =
-  var r = basslineDocument().parse(s)
+  if document.isNil:
+    document = basslineDocument()
+  var r = document.parse(s)
   var read = r.take
   for each in read.mitems:
     result.add move each.asValue

@@ -32,7 +32,7 @@ Implementations meet only through values at the edge.
 - Each side decides what to keep and how to read it. If one wants the other to do something, express it as a value the other can recognise.
 - The carrying is an edge tool: a pipe, a small local program that speaks between them, a socket. Choose per situation.
 - What a capability is called, and how to ask for it, is a dialect the two sides happen to recognise.
-- When a capability exists only as a library, someone writes that implementation's small program that takes values in and sends values out, knowing only values. blnim's signing has one: `bl-clave` (`tools/cli`), run as `bl clave sign`, `verify` or `keygen`.
+- When a capability exists only as a library, someone writes that implementation's small program that takes values in and sends values out, knowing only values. blnim's signing has one: `bl-clave` (`legacy/cli`), run as `bl clave sign`, `verify` or `keygen`.
 - Check first whether a capability reproduces natively. blnim's digests (BLAKE2b-256 and SHA-256 over CE bytes) do anywhere. Its signatures are monocypher's EdDSA over BLAKE2b, not Ed25519, so most hosts' libraries can't check them; those go through `bl-clave`.
 
 In the existing Python adapter, the edge feeds what `bl-clave` writes into `Heard`, and a local function reads the signatures from it. Answers are matched by what they carry, never by order or an ID, and program logic never holds the pipe.

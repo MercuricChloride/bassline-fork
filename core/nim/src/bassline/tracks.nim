@@ -22,7 +22,7 @@ type
     kept: seq[Entry]
     staged: Deque[Node]
     monitors: seq[Monitor]
-    writing: bool
+    writing, turning: bool
 
   Swap* = object
     idx*: int
@@ -79,6 +79,9 @@ method revised*(self: Monitor, swaps: openArray[Swap]) {.base.} =
 method joined*(self: Monitor) {.base.} =
   discard
 
+method ended*(self: Monitor) {.base.} =
+  discard
+
 method left*(self: Monitor, s: Track) {.base.} =
   discard
 
@@ -120,6 +123,9 @@ method added*(self: Track, i: int, entry: Entry) {.base.} =
 method revised*(self: Track, swaps: openArray[Swap]) {.base.} =
   discard
 
+method ended*(self: Track) {.base.} =
+  discard
+
 template capture(err: var ref CatchableError, body: untyped) =
   try:
     body
@@ -151,8 +157,8 @@ proc admit(self: Track, n: sink Node, err: var ref CatchableError): Contribution
   self.notify(err, added, i, self.kept[i])
   Contribution.Kept
 
-template writeTurn(self: Track, err, body: untyped) =
-  var err: ref CatchableError
+template change(self: Track, err: var ref CatchableError, body: untyped) =
+  # one change delivered: the write, then what its hooks staged
   self.writing = true
   try:
     body
@@ -162,31 +168,82 @@ template writeTurn(self: Track, err, body: untyped) =
     self.writing = false
     self.staged.clear()
     self.monitors.keepItIf(not it.isNil)
+
+proc close(self: Track, err: var ref CatchableError) =
+  # what a hook adds as the turn ends lands then, and the turn ends again
+  # after it, until an ending adds nothing
+  var landed = -1
+  while landed != self.kept.len:
+    landed = self.kept.len
+    self.change(err):
+      self.notify(err, ended)
+
+proc openTurn(self: Track): bool =
+  # whether this opens a turn, rather than writing in one already open
+  result = not (self.turning or self.writing)
+  if result:
+    self.turning = true
+
+proc closeTurn(self: Track) =
+  self.turning = false
+  var err: ref CatchableError
+  self.close(err)
   if not err.isNil: raise err
+
+template turn*(self: Track, body: untyped) =
+  ## The writes in body are one turn: each lands as it is made, and the track
+  ## and its monitors hear `ended` once the turn closes, after them all.
+  bind openTurn, closeTurn
+  let t = self
+  if t.openTurn:
+    var failed = true
+    try:
+      body
+      failed = false
+    finally:
+      if failed:
+        try: t.closeTurn
+        except CatchableError: discard
+    if not failed:
+      t.closeTurn
+  else:
+    body
 
 proc add*(self: Track, n: sink Node): Contribution {.discardable.} =
   ## Adds a node to the track, or stages the node for writing
-  ## if this is called while we are writing
+  ## if this is called while we are writing. Outside a turn it is a turn of
+  ## its own
   if self.writing:
     self.staged.addLast n
     return Contribution.Staged
-  else:
-    self.writeTurn(err):
-      result = self.admit(n, err)
+  var err: ref CatchableError
+  self.change(err):
+    result = self.admit(n, err)
+  if not self.turning:
+    self.close(err)
+  if not err.isNil: raise err
 
 proc revise*(self: Track, cb: ReviseProc) =
   ## The callback edits a draft over the committed slots. If it raises, its
   ## edits not applied and the staged adds are discarded.
   guard not cb.isNil, "cb cannot be nil"
   guard not self.writing, "cannot revise during another write"
-  self.writeTurn(err):
+  var
+    err: ref CatchableError
+    changed = false
+  let landed = self.kept.len
+  self.change(err):
     var draft = Draft(source: self)
     cb(draft)
     draft.swaps.keepItIf(self.kept[it.idx] != it.entry)
     for s in draft.swaps.mitems:
       swap(self.kept[s.idx], s.entry)
     if draft.swaps.len > 0:
+      changed = true
       self.notify(err, revised, draft.swaps)
+  if not self.turning and (changed or self.kept.len != landed):
+    self.close(err)
+  if not err.isNil: raise err
 
 template reviseIt*(self: Track, body: untyped): untyped =
   self.revise(proc(it {.inject.}: var Draft) = body)

@@ -4,6 +4,7 @@ import ./readers
 type Client* = ref object of Track
   signer: PublicKey
   stamps: SortedTable[int, int]
+  digests: SortedTable[Node, int]
   conflicts*: Track
 
 proc stampAt(self: Client, rank: int): Node =
@@ -61,7 +62,9 @@ method added*(self: Client, i: int, entry: Entry) =
   of Present(n):
     if self.stamps.len == 0:
       self.signer = n[3][2].toSignature.publicKey
-    self.stamps[n[1].asValue.vnum.asInt] = i
+    let rank = n[1].asValue.vnum.asInt
+    self.stamps[rank] = i
+    self.digests[n[3][1][5]] = rank
   of Absent:
     discard
 
@@ -83,5 +86,25 @@ proc who*(self: Client): seq[Node] =
     case entry
     of Present(n):
       result.update(n)
+    of Absent:
+      discard
+
+proc rankOf*(self: Client, digest: Node): int =
+  # the rank of the answer whose digest a stamp names, -1 for one not told
+  if digest in self.digests: self.digests[digest] else: -1
+
+proc newest*(self: Client): int =
+  # the highest rank it holds, -1 before it holds any
+  result = -1
+  for rank, _ in self.stamps.pairs:
+    result = rank
+
+proc name*(self: Client): Node =
+  # the name the jam goes by, as its (jam) at rank 0 says, nil until told it
+  result = Null()
+  if 0 in self.stamps:
+    case self[self.stamps[0]]
+    of Present(n):
+      result = n[2][1][1].firstName
     of Absent:
       discard

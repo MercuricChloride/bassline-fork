@@ -1,2 +1,2 @@
-import ./bassline_jam/[client, edge, jam, readers]
-export client, edge, jam, readers
+import ./bassline_jam/[client, jam, readers, speaker]
+export client, jam, readers, speaker

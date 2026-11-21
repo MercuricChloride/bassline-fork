@@ -41,6 +41,8 @@ An iterator can derive answers as they are pulled. If it pauses at a slot, a rev
 
 A track applies one write at a time. It tells its own hooks first, then attached monitors in attachment order. An `add` made while a write is under way waits its turn and answers that it was staged. The track asks `keeps` about it when its turn comes, after the current change has reached every monitor. A revision doesn't wait: one begun during another write raises. A draft that raises discards its edits and the additions staged during it. A hook that raises after commit leaves the change in place, and doesn't stop the turn. Every monitor and every staged addition still has its turn, and the writer then receives the first error.
 
+Writes can also be grouped into one turn, `t.turn: …`. Each write in it lands as it is made, and once the turn closes the track and its monitors hear `ended` once, so a monitor can hold what it would do for each change, such as a send, and do it once. An `add` or a revision outside a turn is a turn of its own. What a hook adds as a turn ends lands then, and the turn ends again after it. A turn groups writes and takes nothing back: each is committed as it lands, so a turn whose body raises keeps what landed and still ends. Only a revision's own draft is discarded when it raises, since monitors have already heard what was added.
+
 Within a revision each edit sees what earlier ones left, and an edit that leaves a slot as it was tells no one. Monitors hear the revision once, with each changed slot and what it held before.
 
 ## Reading earlier code

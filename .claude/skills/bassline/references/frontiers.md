@@ -22,7 +22,7 @@ A shape is a value with a logical template in it, and matching is a search that 
 
 ## The jam
 
-`legacy/blnim/src/bl/lib/jam.nim` with `bl-jam` (`tools/cli`) and `dialects/jam/plugin`: rooms where people, agents and programs talk, the protocol being `(Q A)` puts and `(Q)` asks. Still open:
+`legacy/blnim/src/bl/lib/jam.nim` with `bl-jam` (`legacy/cli`) and `dialects/jam/plugin`: rooms where people, agents and programs talk, the protocol being `(Q A)` puts and `(Q)` asks. Still open:
 
 - **Richer questions.** A question is a value, so a jam could answer a denoted search (a cat or merge of rooms) or a shape. Today it answers only by name.
 - **History on rejoin.** Asking tells everything a question holds, so a reader that comes back is told it all again. There is no question for "after R" yet.
@@ -50,7 +50,7 @@ A scout is an unbuilt idea for an autonomous program that gathers material over 
 
 ## Search from the command line
 
-`bl search` (`tools/cli`) makes searches reachable from a shell, with downstream reading as the pull: builtins `under` and `walk`, and any `bl-search-NAME` on PATH, which is how blpy's levers join. `bl search match`, shape matching from the shell, can now be built on `rewrite.nim`'s fillings (or be a `bl-search-match` from another implementation). See the `bassline-zoo` skill's `references/cli.md`.
+`bl search` (`legacy/cli`) makes searches reachable from a shell, with downstream reading as the pull: builtins `under` and `walk`, and any `bl-search-NAME` on PATH, which is how blpy's levers join. `bl search match`, shape matching from the shell, can now be built on `rewrite.nim`'s fillings (or be a `bl-search-match` from another implementation). See the `bassline-zoo` skill's `references/cli.md`.
 
 ## The data model document
 

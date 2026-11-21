@@ -1,5 +1,5 @@
 import std/[sequtils, unittest]
-import bassline, bassline_crypto, bassline_jam
+import bassline, bassline_crypto, bassline_transport, bassline_jam
 
 let
   alice = newKeypair()
@@ -8,11 +8,15 @@ let
 
 type Recorder = ref object of Conn
   told: seq[Node]
+  sends: int
   closed: bool
 
 method write(r: Recorder, n: Node) =
   if not r.closed:
     r.told.add n
+
+method send(r: Recorder) =
+  inc r.sends
 
 method close(r: Recorder) =
   r.closed = true
@@ -68,7 +72,7 @@ proc stampedBy(told: Node): PublicKey =
   else: PublicKey()
 
 proc by(told: Node): seq[Node] =
-  toSeq(told.saidIn.answers(byQ))
+  toSeq(told.saidIn.answers(bl"by"))
 
 proc nodes(t: Track): seq[Node] =
   for i in 0 ..< t.len:
@@ -144,25 +148,25 @@ suite "a jam":
   test "it says which jam it is, signed: its name, an id of its own and when it began":
     let jam = memoryJam()
     let line = jam.lines.accept
-    check line.says(alice.ask(jamQ))
+    check line.says(alice.ask(bl"jam"))
     let t = line.told[0]
-    check line.told.len == 1 and t[0] == jamQ and t[1] == Num(0) and t.keyOf == jamKey.publicKey
+    check line.told.len == 1 and t[0] == bl"jam" and t[1] == Num(0) and t.keyOf == jamKey.publicKey
     let me = t.saidIn
     check me.knownAs(bl"jam")
     check toSeq(me.identities).filterIt(it.isKind(bBytes) and it.asValue.vstr.len == 16).len == 1
-    check toSeq(me.answers(atQ)).len == 1
-    check not line.says(alice.put(jamQ, Text"another jam"))   # its own to say
+    check toSeq(me.answers(bl"at")).len == 1
+    check not line.says(alice.put(bl"jam", Text"another jam"))   # its own to say
     check line.told.len == 1
     let other = newJam(bl"bootstrap", jamKey).lines.accept
-    check other.says(alice.ask(jamQ))
+    check other.says(alice.ask(bl"jam"))
     check other.told[0].saidIn != me and other.told[0].saidIn.knownAs(bl"bootstrap")
 
   test "a connection that stops speaking has left: who it said was here is gone, once":
     let jam = memoryJam()
     let conns = jam.lines
     let (watcher, bobs) = (conns.accept, conns.accept)
-    check watcher.says(alice.ask(goneQ))
-    check bobs.says(bob.put(hereQ, bl"!{(by bob) (at 1)}"))
+    check watcher.says(alice.ask(bl"gone"))
+    check bobs.says(bob.put(bl"here", bl"!{(by bob) (at 1)}"))
     conns.quiet(bobs)
     check watcher.told.len == 1 and watcher.told[0].by == @[bl"bob"]
     check watcher.told[0].keyOf == jamKey.publicKey
@@ -188,10 +192,10 @@ suite "a jam":
     let jam = memoryJam()
     let line = jam.lines.accept
     let carol = bl"!{(identity carol) (identity 0x0102)}"
-    check line.says(bob.put(hereQ, bl"!{(by bob) (at 1)}"))
-    check line.says(alice.put(hereQ, bl"!{(by $carol) (at 2)}"))
+    check line.says(bob.put(bl"here", bl"!{(by bob) (at 1)}"))
+    check line.says(alice.put(bl"here", bl"!{(by $carol) (at 2)}"))
     check jam.who == @[bl"bob", carol]
-    check line.says(alice.put(goneQ, bl"!{(by 0x0102) (at 3)}"))
+    check line.says(alice.put(bl"gone", bl"!{(by 0x0102) (at 3)}"))
     check jam.who == @[bl"bob"]
 
   test "a jam keeps only what it stamps, each the next on its chain":
@@ -208,12 +212,23 @@ suite "a jam":
     let t = jam.nodes[1]
     check t.stampedBy == jamKey.publicKey and t[3][1][1] == Num(1)
 
+  test "what one turn tells a line goes out in one send":
+    let jam = memoryJam()
+    let conns = jam.lines
+    let (speaker, listener) = (conns.accept, conns.accept)
+    for said in ["one", "two", "three"]:
+      check speaker.says(alice.put(bl"general", Text(said)))
+    check listener.says(bob.ask(bl"general"))
+    check listener.told.len == 3 and listener.sends == 1
+    check speaker.says(alice.put(bl"general", Text"four"))
+    check listener.told.len == 4 and listener.sends == 2
+
   test "connections held already are taken up when it joins":
     let jam = memoryJam()
     let conns = Track()
     let early = conns.accept
     conns.up Lines(jam: jam)
-    check early.says(alice.ask(jamQ))
+    check early.says(alice.ask(bl"jam"))
     check early.told.len == 1
 
   test "a revision of the jam is followed by what it tells whoever asks next":
@@ -230,7 +245,7 @@ suite "kept and begun again":
     let jam = memoryJam()
     let line = jam.lines.accept
     let hi = alice.put(bl"general", Text"hi")
-    check line.says(bob.put(hereQ, bl"!{(by bob) (at 1)}"))
+    check line.says(bob.put(bl"here", bl"!{(by bob) (at 1)}"))
     check line.says(hi)
     var kept = jam.reified.toNode
     check kept[1].asValue.len == 3
@@ -317,8 +332,8 @@ suite "a client":
   test "it reads what it was told in the jam's order, however it arrived":
     let jam = memoryJam()
     let line = jam.lines.accept
-    check line.says(bob.put(hereQ, bl"!{(by bob) (at 1)}"))
-    check line.says(bob.put(goneQ, bl"!{(by bob) (at 2)}"))
+    check line.says(bob.put(bl"here", bl"!{(by bob) (at 1)}"))
+    check line.says(bob.put(bl"gone", bl"!{(by bob) (at 2)}"))
     let r = jam.nodes
     let client = Client()
     check client.add(r[2]) == Contribution.Kept                       # gone, told first
@@ -346,11 +361,12 @@ suite "over tcp":
       watcher.into = client
       asyncCheck watcher.read
       watcher.write alice.ask(bl"general")
-      watcher.write alice.ask(goneQ)
+      watcher.write alice.ask(bl"gone")
+      watcher.send
       watchers.add watcher
       if watchers.len == 1:
         let speaker = waitFor connect("127.0.0.1", port)
-        speaker.write bob.put(hereQ, bl"!{(by bob) (at 1)}")
+        speaker.write bob.put(bl"here", bl"!{(by bob) (at 1)}")
         speaker.write bob.put(bl"general", Text"hi over tcp")
         waitFor speaker.flush
         speaker.close
@@ -359,7 +375,40 @@ suite "over tcp":
     let held = client.nodes
     check held.len == 2 and client.conflicts.len == 0
     check held[0].plain == told(bl"general", 2, bob.put(bl"general", Text"hi over tcp"))
-    check held[1][0] == goneQ and held[1].by == @[bl"bob"]
+    check held[1][0] == bl"gone" and held[1].by == @[bl"bob"]
     for watcher in watchers:
       watcher.close
+    listener.close
+
+  test "a speaker says what it means as its signed message, and reads what it is told":
+    let jam = memoryJam()
+    let listener = newListener("127.0.0.1", Port(0))
+    listener.up Lines(jam: jam)
+    asyncCheck listener.serve
+    let port = listener.port
+    let (aliceId, bobId) = (bl"!{(identity alice)}", bl"!{(identity bob)}")
+    let a = newSpeaker(aliceId, alice, "127.0.0.1", port, [bl"general"])
+    let b = newSpeaker(bobId, bob, "127.0.0.1", port, [bl"general"])
+    waitFor a.dial
+    waitFor b.dial
+    for _ in 0 ..< 30: poll(10)
+    check a.since >= 0 and b.since >= 0                        # each here told back
+    let d = a.message(bl"general", Text"for bob", @[bl"(for bob)"])
+    for _ in 0 ..< 30: poll(10)
+    let rank = b.told.rankOf(d)
+    check rank > 0 and a.told.rankOf(d) == rank
+    var heardIt: Node
+    for entry in b.told.ordered:
+      case entry
+      of Present(n):
+        if n[1] == Num(rank): heardIt = b.heard(n)
+      of Absent: discard
+    check heardIt[0] == bl"heard" and heardIt[1] == bl"general" and heardIt[2] == Num(rank)
+    check toSeq(heardIt[4].answers(bl"said")) == @[Text"for bob"]
+    let read = heardIt[3]
+    check read[bl"to-you"] == bl"named" and read[bl"jam"] == bl"jam" and read[bl"by"] == bl"alice"
+    expect BasslineError:
+      discard a.message(bl"general", Text"x", @[bl"(by bob)"])
+    a.close
+    b.close
     listener.close

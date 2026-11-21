@@ -9,5 +9,5 @@ srcDir = "src"
 # Dependencies
 
 # bassline itself is core/nim in this repository, which nim.cfg names
-requires "nim >= 2.4.0"
+requires "nim >= 2.4.2"
 requires "nimcrypto >= 0.6.2"

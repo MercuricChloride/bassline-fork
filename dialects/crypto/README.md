@@ -41,7 +41,7 @@ Monocypher 4.0.3 and its optional Ed25519 module are vendored in `nim/vendor` by
 ## Implementations
 
 - [`nim`](nim), above.
-- `legacy/blnim/src/bl/lib/crypto` is the earlier implementation, which `bl jam serve` and `bl clave` (`tools/cli`) still run on.
+- `legacy/blnim/src/bl/lib/crypto` is the earlier implementation, which `bl jam serve` and `bl clave` (`legacy/cli`) still run on.
 
 ```sh
 cd dialects/crypto/nim

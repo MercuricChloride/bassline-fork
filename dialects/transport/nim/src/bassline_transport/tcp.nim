@@ -1,6 +1,9 @@
 import std/[asyncdispatch, asyncnet, nativesockets]
 import bassline
-export asyncdispatch, asyncnet
+import ./connections
+export asyncnet
+
+refuseWith BasslineError
 
 const
   RecvChunk = 16 * 1024
@@ -17,43 +20,19 @@ else:
   var TCP_KEEPIDLE {.importc, header: "<netinet/tcp.h>".}: cint
 
 type
-  Conn* = ref object of Live
-    into*: Track
-    address*: string
-    why*: string
-
   TcpConn* = ref object of Conn
     socket: AsyncSocket
     reader: Reader
+    pending: string
     lastWrite: Future[void]
+    connected: bool
 
   Listener* = ref object of Track
     socket: AsyncSocket
 
-method write*(c: Conn, n: Node) {.base.} =
-  discard
-
-method close*(c: Conn) {.base.} =
-  discard
-
-method isClosed*(c: Conn): bool {.base.} =
-  false
-
-method reified*(c: Conn): Value =
-  let address = Text(c.address)
-  if c.why.len > 0:
-    let why = Text(c.why)
-    toValue bl"(connection $address $why)"
-  else:
-    toValue bl"(connection $address)"
-
-proc connection*(n: Node): Conn =
-  case n
-  of Bound(l):
-    if l of Conn:
-      result = Conn(l)
-  of Plain:
-    discard
+proc tcpAddress(host: string, port: Port): Node =
+  let (host, port) = (Text(host), Num(port.int))
+  bl"(tcp $host $port)"
 
 proc keepAlive(socket: AsyncSocket) =
   # probes an end that went quiet, so one that went away without closing
@@ -84,21 +63,36 @@ proc transmit(c: TcpConn, ce: string) {.async.} =
       c.close
 
 method write*(c: TcpConn, n: Node) =
-  # writes on one connection go out whole and in order, since the dispatcher
-  # runs a socket's sends in turn
+  # what is written waits to be sent, so the writes of a turn go out as one
   if not c.isClosed:
-    var ce: string
-    n.write(ce)
-    c.lastWrite = c.transmit(ce)
+    n.write(c.pending)
+
+method send*(c: TcpConn) =
+  # sends on one connection go out whole and in order, since the dispatcher
+  # runs a socket's sends in turn. What is sent before it is connected goes
+  # out once it is
+  if c.connected and not c.isClosed and c.pending.len > 0:
+    c.lastWrite = c.transmit(move c.pending)
 
 proc flush*(c: TcpConn) {.async.} =
+  c.send
   if not c.lastWrite.isNil:
     await c.lastWrite
 
+proc receiveAll(c: TcpConn, data: string): string =
+  # what a track's hooks raise ends reading, and says why
+  for v in c.reader.readEach(data):
+    if c.isClosed:
+      break
+    try:
+      c.receive v.toNode
+    except CatchableError as e:
+      return "failed: " & e.msg
+
 proc read*(c: TcpConn) {.async.} =
-  # what a track's hooks raise ends reading this connection, and nothing more
-  if c.into.isNil:
+  if c.into.isNil and c.requests.isNil:
     c.close
+    c.readEnded
     return
   try:
     while not c.isClosed:
@@ -107,19 +101,23 @@ proc read*(c: TcpConn) {.async.} =
         if c.reader.starved:
           c.why = "truncated"
         return
-      for v in c.reader.readEach(data):
-        if c.isClosed:
-          return
-        try:
-          c.into.add v.toNode
-        except CatchableError as e:
-          c.why = "failed: " & e.msg
-          return
+      # what arrives together is one turn on into
+      var failed = ""
+      if c.into.isNil:
+        failed = c.receiveAll(data)
+      else:
+        c.into.turn:
+          failed = c.receiveAll(data)
+      if failed.len > 0:
+        c.why = failed
+        return
   except BasslineError as e:
     c.why = "malformed: " & e.msg
   except CatchableError as e:
     if not c.isClosed:
       c.why = "failed: " & e.msg
+  finally:
+    c.readEnded
 
 proc connect*(host: string, port: Port): Future[TcpConn] {.async.} =
   let socket = newAsyncSocket(buffered = false)
@@ -129,7 +127,7 @@ proc connect*(host: string, port: Port): Future[TcpConn] {.async.} =
     socket.close
     raise
   socket.keepAlive
-  return TcpConn(socket: socket, address: host & ":" & $port, reader: initReader())
+  return TcpConn(socket: socket, address: tcpAddress(host, port), reader: initReader(), connected: true)
 
 proc newListener*(host: string, port: Port): Listener =
   # unbuffered, since asyncnet's buffered recv waits to fill the whole chunk,
@@ -185,13 +183,57 @@ proc serve*(l: Listener) {.async.} =
     let address =
       try:
         let (host, port) = accepted.client.getPeerAddr
-        host & ":" & $port
+        tcpAddress(host, port)
       except OSError:
-        accepted.address
+        let host = Text(accepted.address)
+        bl"(tcp $host)"
     accepted.client.keepAlive
-    let c = TcpConn(socket: accepted.client, address: address, reader: initReader())
+    let c = TcpConn(socket: accepted.client, address: address, reader: initReader(), connected: true)
     try:
       l.add c.toNode
     except CatchableError:
       discard
     asyncCheck l.hold(l.len - 1, c)
+
+proc dial(c: TcpConn, host: string, port: Port) {.async.} =
+  try:
+    await c.socket.connect(host, port)
+  except CatchableError as e:
+    if not c.isClosed:
+      c.why = "failed: " & e.msg
+      c.close
+    c.readEnded
+    return
+  c.socket.keepAlive
+  c.connected = true
+  c.send
+  await c.read
+
+proc isConnection*(n: Node): bool =
+  matchValue n:
+  of "!(connection (tcp $host $port))":
+    host.isKind(bText) and port.isKind(bNum, unmarked) and port.asValue.vnum.isInt and
+      port.asValue.vnum.asInt in 1 .. 65535
+  else:
+    false
+
+proc bindConnection*(n: var Node) =
+  # a connection dialled in the background. What is written to it before it
+  # is made goes out once it is, and it reads into the tracks its holder has
+  # given it by then. One that ended, with why, isn't dialled again
+  guard n.isConnection, "not a connection to dial, !(connection (tcp HOST PORT)): " & $n
+  matchValue n:
+  of "!(connection $address)":
+    matchValue address:
+    of "(tcp $host $port)":
+      let c = TcpConn(socket: newAsyncSocket(buffered = false), address: address, reader: initReader())
+      asyncCheck c.dial(host.asValue.vstr, Port(port.asValue.vnum.asInt))
+      n = c.toNode
+    else:
+      discard
+  else:
+    discard
+
+proc toConnection*(n: sink Node): Node =
+  result = n
+  result.bindConnection

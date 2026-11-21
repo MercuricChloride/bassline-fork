@@ -600,7 +600,7 @@ func toNode*(self: sink Value): Node {.inline.} =
 func toNode*(self: Live): Node =
   Bound(live: self)
 
-method reified*(self: Live): Value {.base, sideEffect, raises: [BasslineError].} =
+method reified*(self: Live): Value {.base, sideEffect, raises: [BasslineError], gcsafe.} =
   refuse "reified must be implemented!"
 
 func isBound*(self: Node): bool =
@@ -847,14 +847,16 @@ func isPure*(self: Node): bool =
   of Bound: false
   of Plain(v): v.isPure
 
-proc reify*(self: var Node, deep = false): bool {.discardable.}
+# the two call each other, and Nim infers no effects around the cycle, so
+# both say they are gcsafe
+proc reify*(self: var Node, deep = false): bool {.discardable, gcsafe.}
 
-proc reify*(self: var Value, deep = false): bool {.discardable.} =
+proc reify*(self: var Value, deep = false): bool {.discardable, gcsafe.} =
   for each in self.members(result):
     if each.reify(deep):
       result = true
 
-proc reify*(self: var Node, deep = false): bool {.discardable.} =
+proc reify*(self: var Node, deep = false): bool {.discardable, gcsafe.} =
   case self
   of Bound(l):
     self = Plain(value: l.reified)

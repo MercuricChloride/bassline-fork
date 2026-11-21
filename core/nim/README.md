@@ -1,6 +1,6 @@
 # Bassline in Nim
 
-This is the Nim implementation of Bassline, and the one the model is worked out in. It needs Nim 2.4, and its only dependencies are `bigints` and `petit-parser`, which `atlas install` puts in `deps/`. Import it whole with `import bassline`.
+This is the Nim implementation of Bassline, and the one the model is worked out in. It needs Nim 2.4.2, and its only dependencies are `bigints` and `petit-parser`, which `atlas install` puts in `deps/`. Import it whole with `import bassline`.
 
 ## Modules
 
@@ -14,7 +14,7 @@ This is the Nim implementation of Bassline, and the one the model is worked out 
 
 Offer a node with `track.add(node)`. If `keeps` admits it, that call places the occurrence in a slot. A reader can come along later and inspect the slots or call a query defined on the track. Equal values can occupy separate slots. Slots are never renumbered and the track only grows, so a position names the same slot for as long as the track lives. What the slot holds can change by revision.
 
-Attach a monitor when a reader also needs changes, with `monitor.track = room` or `room.up(monitor)`. Its `joined` method can inspect retained entries. It hears each admitted occurrence through `added`. An `add` during a write returns `Staged`. The track checks `keeps` when the contribution reaches its turn, after the current change has reached its monitors. An immediate `add` returns `Kept` or `Ignored`. A track hears its own writes through `keeps`, `added` and `revised` before any monitor does, so a track written as a subtype can keep an index its queries read. [Monitor example](examples/track.nim)
+Attach a monitor when a reader also needs changes, with `monitor.track = room` or `room.up(monitor)`. Its `joined` method can inspect retained entries. It hears each admitted occurrence through `added`. An `add` during a write returns `Staged`. The track checks `keeps` when the contribution reaches its turn, after the current change has reached its monitors. An immediate `add` returns `Kept` or `Ignored`. Writes can be grouped into one turn with `room.turn: …`: each lands as it is made, and the track and its monitors hear `ended` once the turn closes, so a monitor can batch what it does per change. An `add` or a revision outside a turn is a turn of its own. A turn groups writes and takes nothing back: each write is committed as it lands, so a body that raises leaves what landed, and the turn still ends. Only a revision's own draft is discarded when it raises. A hook that raises doesn't stop `ended` from being heard, and when the body raised too, the writer receives the body's error. A track hears its own writes through `keeps`, `added` and `revised` before any monitor does, so a track written as a subtype can keep an index its queries read. [Monitor example](examples/track.nim)
 
 Whoever holds a track can revise what it holds, as a step of its own. `revise` takes a draft over the committed slots, where `it[i] = node` replaces a slot and `it.delete(i)` leaves it vacant. Nothing is moved or appended this way, and a revision isn't asked of `keeps`. A revision during another write raises.
 
@@ -83,7 +83,7 @@ else: discard
 nim c -r tests/tcorpus.nim          # the shared corpus, every case head
 nim c -r tests/t_micro_macros.nim   # bl, blet, matchValue
 nim c -r tests/t_micro_values.nim   # live nodes, reify, writing
-nim c -r tests/ttracks.nim          # tracks and monitors
+nim c -r tests/ttracks.nim          # tracks, monitors and turns
 nim c -r tests/tmonitors.nim        # printing and relaying
 nim c -r -d:release bench/codec.nim [FILE.blb]   # round trips checked, then decode, encode and print timed
 ```

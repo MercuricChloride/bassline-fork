@@ -1,6 +1,6 @@
 import std/[algorithm, sequtils, sysrand, times]
-import bassline, bassline_crypto
-import ./[edge, readers]
+import bassline, bassline_crypto, bassline_transport
+import ./readers
 
 refuseWith BasslineError
 
@@ -14,6 +14,7 @@ type
   Server* = ref object of Monitor
     ranks: SortedTable[Node, seq[int]]
     asking: SortedTable[Node, seq[Line]]
+    written: seq[Conn]
 
   Line* = ref object of SignedTrack
     server: Server
@@ -33,7 +34,7 @@ method keeps*(self: Jam, n: Node): bool =
   matchValue n:
   of "($q $r (signed ($asked $_) $sig) (signed (stamp $sr $at $prev $sq $d) $ssig))":
     if asked != q or sr != r or sq != q or r != Num(self.len) or prev != self.head or
-       sig in self.held or not at.isKind(bNum, unmarked) or (self.len == 0 and q != jamQ):
+       sig in self.held or not at.isKind(bNum, unmarked) or (self.len == 0 and q != bl"jam"):
       return false
     try:
       let signer = ssig.toSignature.publicKey
@@ -75,7 +76,7 @@ proc stamp*(jam: Jam, put: sink Node): Contribution {.discardable.} =
 
 proc gone(jam: Jam, id: sink Node) =
   let at = now()
-  jam.stamp jam.key.put(goneQ, bl"!{(by $id) (at $at)}")
+  jam.stamp jam.key.put(bl"gone", bl"!{(by $id) (at $at)}")
 
 proc file(self: Server, n: Node, i: int) =
   matchValue n:
@@ -107,10 +108,17 @@ method added*(self: Server, i: int, entry: Entry) =
         self.asking[q].keepItIf(not it.conn.isClosed)
         for line in self.asking[q]:
           line.conn.write n
+          self.written.add line.conn
     else:
       discard
   of Absent:
     discard
+
+method ended*(self: Server) =
+  # what the jam's turn told goes out to each line once it has ended
+  for conn in self.written:
+    conn.send
+  self.written.setLen 0
 
 method revised*(self: Server, swaps: openArray[Swap]) =
   # the index follows a revision, though no line is told of it
@@ -160,9 +168,13 @@ method keeps*(self: Line, n: Node): bool =
   of "(signed ($_) $_)":
     true
   of "(signed ($q $_) $_)":
-    q != jamQ
+    q != bl"jam"
   else:
     false
+
+method ended*(self: Line) =
+  # what a line was told for asking goes out once its turn has ended
+  self.conn.send
 
 method added*(self: Line, i: int, entry: Entry) =
   case entry
@@ -219,7 +231,7 @@ proc newJam*(name: sink Node, key: sink Keypair): Jam =
   var id = newString(16)
   guard urandom(id.toOpenArrayByte(0, id.high)), "no randomness for the jam's id"
   let (idNode, at) = (Bytes(id), now())
-  guard result.stamp(result.key.put(jamQ, bl"!{(identity $name) (identity $idNode) (at $at)}")) ==
+  guard result.stamp(result.key.put(bl"jam", bl"!{(identity $name) (identity $idNode) (at $at)}")) ==
     Contribution.Kept, "a jam can't begin with a key it can't sign with"
 
 proc resume*(jam: Jam, key: sink Keypair) =

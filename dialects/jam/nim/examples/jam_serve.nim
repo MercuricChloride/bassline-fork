@@ -1,5 +1,5 @@
 import std/[os, parseopt, posix, strutils, times]
-import bassline, bassline_crypto, bassline_jam
+import bassline, bassline_crypto, bassline_transport, bassline_jam
 
 const usage = """
 jam_serve [PLACE] [--as NAME] [--key PATH] [--keep PATH]
@@ -23,7 +23,25 @@ proc fail(why: string) {.noreturn.} =
   stderr.writeLine "jam_serve: " & why
   quit 1
 
-var stopping: bool
+var
+  stopping: bool
+  LOCK_EX {.importc, header: "<sys/file.h>".}: cint
+  LOCK_NB {.importc, header: "<sys/file.h>".}: cint
+
+proc flock(fd, operation: cint): cint {.importc, header: "<sys/file.h>".}
+
+proc hold(path: string) =
+  # kept only ever by adding to it, so the file is the one locked for as long
+  # as this runs, and a second jam_serve keeping it is refused
+  let fd = posix.open(path.cstring, O_RDWR or O_CREAT, S_IRUSR or S_IWUSR or S_IRGRP or S_IROTH)
+  if fd < 0:
+    fail "can't keep the jam in " & path & ": " & $strerror(errno)
+  if flock(fd, LOCK_EX or LOCK_NB) != 0:
+    let err = errno
+    discard posix.close(fd)
+    if err == EWOULDBLOCK:
+      fail "the jam kept in " & path & " is being served already"
+    fail "can't lock " & path & ": " & $strerror(err)
 
 proc kept(path: string): Node =
   # what a jam told, one record after another in rank order, as the jam it
@@ -102,9 +120,11 @@ proc main() =
       # the jam's own clients read eddsa-blake2b alone
       newKeypair(EddsaBlake2b)
   var saved = 0
+  if keep.len > 0:
+    hold(keep)
   let jam =
     try:
-      if keep.len > 0 and fileExists(keep):
+      if keep.len > 0 and getFileSize(keep) > 0:
         var told = kept(keep)
         told.bindJam
         let jam = Jam(told.asLive)
