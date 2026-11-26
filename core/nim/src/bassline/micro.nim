@@ -48,6 +48,9 @@ template refuseWith*(err) {.dirty.} =
   template guard(cond: untyped, msg: string) {.used.} =
     if not (cond): refuse(msg)
 
+  template guard(cond: untyped) {.used.} =
+    if not (cond): refuse("guard failed: ", astToStr(cond))
+
 refuseWith BasslineError
 
 # ================
@@ -70,12 +73,13 @@ type
     pvNil, pvAtom, pvOpenFrame, pvCloseFrame
 
 const
+  DirtyKinds* = {bNone, bLive}
   WireKinds* = {bNil .. bSet}
   ## The set of kinds valid according to the data model
-  SizedKinds* = {bNum .. bBytes}
-  ## The set of kinds that can have non zero len bits
   AtomKinds* = {bNil .. bBytes}
   FrameKinds* = {bList .. bSet}
+  SizedKinds* = {bNum .. bBytes}
+  ## The set of kinds that can have non zero len bits
 
 func headerData*(b: byte): tuple[kind: Kind, mark: bool, inlineLen: int] {.inline.} =
   let
@@ -602,6 +606,10 @@ type
     of bLive:
       liveVal*: Live
 
+  BSet* = SortedSet[Value]
+  BDict* = SortedTable[Value, Value]
+
+
 method reified*(self: Live): Value {.base, sideEffect, raises: [BasslineError], gcsafe.} =
   refuse "reified must be implemented!"
 
@@ -689,10 +697,14 @@ func normalize*(self: var Value) =
     guard self.setVal.data.allUnique, "set normalized with duplicate elements"
   else: discard
 
-iterator members*(a: Value): lent Value =
+iterator items*(a: Value): lent Value =
   if a.isFrame:
     for i in 0..<a.len:
       yield a.nth(i)
+
+iterator members*(a: Value): lent Value =
+  ## Note: will delete this, alias for items
+  for each in a: yield each
 
 iterator members*(v: var Value, changed: var bool): var Value =
   template normalized(body) =
@@ -827,9 +839,11 @@ func frame*(kind: Kind, members: sink seq[Value], mark = false): Value =
 # ================
 
 func isPure*(self: Value): bool =
-  if self.isBound: return false
-  for each in self.members:
-    if not each.isPure: return false
+  if self.kind in DirtyKinds:
+    return false
+  for each in self:
+    if not each.isPure:
+      return false
   true
 
 proc reify*(self: var Value, deep = false): bool {.discardable.} =
@@ -1290,10 +1304,6 @@ converter toValue*(self: Live): Value =
 
 template None*: Value =
   Value()
-
-type
-  BSet* = SortedSet[Value]
-  BDict* = SortedTable[Value, Value]
 
 const
   marked* = some true
