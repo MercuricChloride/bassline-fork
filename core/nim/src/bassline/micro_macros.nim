@@ -22,33 +22,33 @@ const SigilChars: array[SigilKind, char] = ['$', '@', '&']
 func spelling(s: Sigil): string =
   SigilChars[s.kind] & s.name
 
-func sigilOf(n: Node): Sigil =
-  case n
-  of Bound(l): Sigil(l)
-  of Plain: nil
+func sigilOf(n: Value): Sigil =
+  if n.isBound:
+    Sigil(n.liveVal)
+  else: nil
 
-func isSpread(n: Node): bool =
+func isSpread(n: Value): bool =
   let s = n.sigilOf
   not s.isNil and s.kind == Spread
 
 func trailingRest(v: Value): Sigil =
   if v.len > 0:
-    let s = v.vseq[^1].sigilOf
+    let s = v.seqVal[^1].sigilOf
     if not s.isNil and s.kind == Rest:
       return s
 
-proc readSigils(root: var Node) =
+proc readSigils(root: var Value) =
   proc isSigil(v: Value): bool =
-    v.kind == bSym and v.vstr.len > 1 and v.vstr[0] in SigilChars
+    v.kind == bSym and v.strVal.len > 1 and v.strVal[0] in SigilChars
 
-  proc read(n: var Node) =
-    let (text, mark) = (n.asValue.vstr, n.asValue.mark)
+  proc read(n: var Value) =
+    let (text, mark) = (n.strVal, n.mark)
     if text[1] == text[0]:
       # a doubled sigil spells the symbol with one
-      n.asValue.vstr = text[1 .. ^1]
+      n.strVal = text[1 .. ^1]
     else:
       let kind = SigilKind(SigilChars.find(text[0]))
-      n = Sigil(kind: kind, name: text[1 .. ^1], mark: mark).toNode
+      n = Bound Sigil(kind: kind, name: text[1 .. ^1], mark: mark)
 
   root.rewrite(isSigil, read)
 
@@ -71,7 +71,7 @@ proc toNim(s: Sigil): NimNode =
 # Building
 # ================
 
-proc codegen(n: Node): NimNode
+proc codegen(v: Value): NimNode
 
 proc codegenMembers(v: Value): NimNode =
   var spreads = false
@@ -84,9 +84,9 @@ proc codegenMembers(v: Value): NimNode =
     return prefix(result, "@")
   let
     members = genSym(nskVar, "members")
-    node = bindSym"Node"
+    val = bindSym"Value"
   result = newStmtList(quote do:
-    var `members`: seq[`node`])
+    var `members`: seq[`val`])
   for m in v.members:
     if m.isSpread:
       let
@@ -106,35 +106,33 @@ proc codegenMembers(v: Value): NimNode =
 proc codegen(v: Value): NimNode =
   let mark = newLit(v.mark)
   case v.kind
+  of bNone:
+    refuse "cannot codegen for a none value"
   of bNil:
     newCall(bindSym"Null", mark)
   of bNum:
-    let n = if v.vnum.isInt: newLit(v.vnum.asInt) else: newLit($v.vnum)
+    let n = if v.numVal.isInt: newLit(v.numVal.asInt) else: newLit($v.numVal)
     newCall(bindSym"Num", n, mark)
   of bText:
-    newCall(bindSym"Text", newLit(v.vstr), mark)
+    newCall(bindSym"Text", newLit(v.strVal), mark)
   of bSym:
-    newCall(bindSym"Sym", newLit(v.vstr), mark)
+    newCall(bindSym"Sym", newLit(v.strVal), mark)
   of bBytes:
-    newCall(bindSym"Bytes", newLit(v.vstr), mark)
+    newCall(bindSym"Bytes", newLit(v.strVal), mark)
   of bList:
     newCall(bindSym"List", v.codegenMembers, mark)
   of bRec:
     newCall(bindSym"Rec", v.codegenMembers, mark)
   of bDict:
     var entries = nnkBracket.newTree
-    for key, val in v.vdict.pairs:
+    for key, val in v.dictVal.pairs:
       entries.add nnkTupleConstr.newTree(key.codegen, val.codegen)
     newCall(bindSym"Dict", prefix(entries, "@"), mark)
   of bSet:
     newCall(bindSym"Set", v.codegenMembers, mark)
-
-proc codegen(n: Node): NimNode =
-  case n
-  of Plain(v):
-    v.codegen
-  of Bound(l):
-    let s = Sigil(l)
+  of bLive:
+    let s = v.sigilOf
+    guard not s.isNil, "not a sigil"
     case s.kind
     of Splice:
       if s.mark: newCall(bindSym"!", s.toNim) else: s.toNim
@@ -150,7 +148,7 @@ proc placed(n, at: NimNode): NimNode =
     discard each.placed(at)
   n
 
-proc readValue(text: string): Node =
+proc readValue(text: string): Value =
   var read = basslineParser().parse(text)
   guard read.isSuccess, read.message
   result = read.take
@@ -165,21 +163,21 @@ macro bl*(text: string): untyped =
 macro blet*(text: string, exported: static bool = true): untyped =
   result = newStmtList()
   try:
-    let v = text.strVal.readValue.asValue
-    var named: seq[(Node, Node)]
+    let v = text.strVal.readValue
+    var named: seq[(Value, Value)]
     case v.kind
     of bDict:
-      for key, val in v.vdict.pairs:
+      for key, val in v.dictVal.pairs:
         named.add (key, val)
     of bSet:
-      for each in v.vset:
+      for each in v.setVal:
         named.add (each, each)
     else:
       refuse "blet takes a set of symbols or a dict from symbols to values"
     for (key, val) in named:
-      guard key.isPlain and key.asValue.kind == bSym, "blet names only by symbols"
+      guard key.kind == bSym, "blet names only by symbols"
       let
-        spelled = key.asValue.vstr.nimSpelling
+        spelled = key.strVal.nimSpelling
         name = if exported: postfix(ident(spelled), "*") else: ident(spelled)
         held = genSym(nskLet, spelled)
       result.add newLetStmt(held, val.codegen)
@@ -193,10 +191,7 @@ macro blet*(text: string, exported: static bool = true): untyped =
 # Matching
 # ================
 
-template valueOf(x: Node | Value): untyped =
-  when x is Node: x.asValue else: x
-
-func slotOf(dict: Value, key: Node): int =
+func slotOf(dict, key: Value): int =
   var (lo, hi) = (0, dict.len div 2)
   while lo < hi:
     let
@@ -207,8 +202,8 @@ func slotOf(dict: Value, key: Node): int =
     if order < 0: lo = mid + 1 else: hi = mid
   -1
 
-func restFrom(v: Value, start: int): seq[Node] =
-  v.vseq[start .. ^1]
+func restFrom(v: Value, start: int): seq[Value] =
+  v.seqVal[start .. ^1]
 
 type Fitting = object
   checks: seq[NimNode]
@@ -223,62 +218,61 @@ proc bindTo(f: var Fitting, s: Sigil, read: NimNode) =
     guard bound != name, s.spelling & " is bound twice"
   f.binds.add (name, read)
 
-proc fit(f: var Fitting, pattern: Node, at: NimNode, ignoreMark: bool) =
-  case pattern
-  of Bound(l):
-    let s = Sigil(l)
+proc fit(f: var Fitting, v: Value, at: NimNode, ignoreMark: bool) =
+  if v.isBound:
+    let s = v.sigilOf
     case s.kind
     of Splice:
       if s.mark:
-        f.checks.add newCall(bindSym"isKind", at, newLit({bNil .. bSet}), bindSym"marked")
+        f.checks.add newCall(bindSym"isKind", at, newLit(WireKinds), bindSym"marked")
       f.bindTo(s, at)
     of Spread:
       refuse s.spelling & " spreads, and a pattern takes a rest, &" & s.name
     of Rest:
       refuse "a rest, " & s.spelling & ", goes last in a list or record"
-  of Plain(v):
+    return
+  let test =
+    if ignoreMark: bindSym"anyMark"
+    elif v.mark: bindSym"marked"
+    else: bindSym"unmarked"
+  f.checks.add newCall(bindSym"isKind", at, newLit(v.kind), test)
+  case v.kind
+  of bNone, bLive:
+    refuse "not a pattern: " & $v.kind
+  of bNil:
+    discard
+  of bNum:
+    let n = if v.numVal.isInt: newLit(v.numVal.asInt) else: newLit($v.numVal)
+    f.checks.add newCall(bindSym"==", newDotExpr(at, ident"numVal"), newCall(bindSym"initNum", n))
+  of bText, bSym, bBytes:
+    f.checks.add newCall(bindSym"==", newDotExpr(at, ident"strVal"), newLit(v.strVal))
+  of bList, bRec:
     let
-      held = newCall(bindSym"valueOf", at)
-      test =
-        if ignoreMark: bindSym"anyMark"
-        elif v.mark: bindSym"marked"
-        else: bindSym"unmarked"
-    f.checks.add newCall(bindSym"isKind", at, newLit(v.kind), test)
-    case v.kind
-    of bNil:
-      discard
-    of bNum:
-      let n = if v.vnum.isInt: newLit(v.vnum.asInt) else: newLit($v.vnum)
-      f.checks.add newCall(bindSym"==", newDotExpr(held, ident"vnum"), newCall(bindSym"initNum", n))
-    of bText, bSym, bBytes:
-      f.checks.add newCall(bindSym"==", newDotExpr(held, ident"vstr"), newLit(v.vstr))
-    of bList, bRec:
+      rest = v.trailingRest
+      width = if rest.isNil: v.len else: v.len - 1
+      op = if rest.isNil: "==" else: ">="
+    f.checks.add infix(newCall(bindSym"len", at), op, newLit(width))
+    for i in 0 ..< width:
+      f.fit(v.seqVal[i], newCall(bindSym"nth", at, newLit(i)), false)
+    if not rest.isNil:
+      guard not rest.mark, "a rest carries no mark: " & rest.spelling
+      f.bindTo(rest, newCall(bindSym"restFrom", at, newLit(width)))
+  of bDict:
+    for key, val in v.dictVal.pairs:
+      guard key.isPure, "a hole in a dict's key"
       let
-        rest = v.trailingRest
-        width = if rest.isNil: v.len else: v.len - 1
-        op = if rest.isNil: "==" else: ">="
-      f.checks.add infix(newCall(bindSym"len", held), op, newLit(width))
-      for i in 0 ..< width:
-        f.fit(v.vseq[i], newCall(bindSym"nth", held, newLit(i)), false)
-      if not rest.isNil:
-        guard not rest.mark, "a rest carries no mark: " & rest.spelling
-        f.bindTo(rest, newCall(bindSym"restFrom", held, newLit(width)))
-    of bDict:
-      for key, val in v.vdict.pairs:
-        guard key.isPure, "a hole in a dict's key"
-        let
-          slot = genSym(nskVar, "slot")
-          found = newCall(bindSym"slotOf", held, key.codegen)
-        f.slots.add slot
-        f.checks.add quote do:
-          (`slot` = `found`; `slot` >= 0)
-        f.fit(val, newCall(bindSym"nth", held, slot), false)
-    of bSet:
-      guard v.isPure, "a hole in a set"
-      for m in v.members:
-        f.checks.add newCall(bindSym"contains", held, m.codegen)
+        slot = genSym(nskVar, "slot")
+        found = newCall(bindSym"slotOf", at, key.codegen)
+      f.slots.add slot
+      f.checks.add quote do:
+        (`slot` = `found`; `slot` >= 0)
+      f.fit(val, newCall(bindSym"nth", at, slot), false)
+  of bSet:
+    guard v.isPure, "a hole in a set"
+    for m in v.members:
+      f.checks.add newCall(bindSym"contains", at, m.codegen)
 
-proc readPattern(text: string): (Node, bool) =
+proc readPattern(text: string): (Value, bool) =
   var read = basslineDocument().parse(text)
   guard read.isSuccess, read.message
   var values = read.take
@@ -286,7 +280,7 @@ proc readPattern(text: string): (Node, bool) =
   result[0] = values[0]
   result[0].readSigils
   if values.len == 2:
-    let options = values[1].asValue
+    let options = values[1]
     guard options.kind == bSet and not options.mark, "a pattern's options are a set, as {any-mark}"
     for o in options.members:
       guard o == Sym("any-mark"), "matchValue has no option but any-mark"

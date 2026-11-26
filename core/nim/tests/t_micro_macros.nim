@@ -18,7 +18,7 @@ suite "bl":
 
   test "a splice is spelled as a Nim name, a field among them":
     type Pair = object
-      left, right: Node
+      left, right: Value
     let
       firstOne = bl"x"
       p = Pair(left: bl"l", right: bl"r")
@@ -29,7 +29,7 @@ suite "bl":
     check bl"[0 @xs 1]" == bl"[0 a b 1]"
     check bl"(q @xs!)" == bl"(q a! b!)"
     check bl"{@xs c}" == bl"{a b c}"
-    let none: seq[Node] = @[]
+    let none: seq[Value] = @[]
     check bl"[@none]" == bl"[]"
 
   test "a doubled sigil spells the symbol with one":
@@ -52,7 +52,7 @@ suite "blet":
     check origin == bl"(point 0 0)"
 
   test "inside a proc its names stay there":
-    proc local: Node =
+    proc local: Value =
       blet "{here}", exported = false
       here
     check local() == bl"here"
@@ -101,7 +101,7 @@ suite "matchValue":
     of "$whole": whole
     else: bl"none"
     check got == bl"(a b)"
-    proc only(v: Node): Node =
+    proc only(v: Value): Value =
       matchValue v:
       of "$it": return it
     check bl"[x]".only == bl"[x]"
@@ -148,7 +148,7 @@ suite "matchValue":
     check "{{a}}".fits bl"{{a} {b}}"
 
   test "a branch naming a Nim value fits a subject equal to it":
-    proc which(v: Node): string =
+    proc which(v: Value): string =
       matchValue v:
       of serveTcp: "serve"
       of ping: "ping"
@@ -161,7 +161,7 @@ suite "matchValue":
     check bl"(x)".which == "one"
 
   test "the first branch that fits runs, elif and else among them":
-    proc which(v: Node, loud: bool): string =
+    proc which(v: Value, loud: bool): string =
       matchValue v:
       of "(say $words)": "said"
       elif loud: "loud"
@@ -182,7 +182,7 @@ suite "matchValue":
     check not "{k: $v}".fits Value.parse("{j: 2}")
 
   test "a hole binds a live node, and nothing else fits one":
-    let live = Probe().toNode
+    let live = Bound Probe()
     let got = matchValue List(@[live]):
     of "[$x]": x
     else: bl"none"

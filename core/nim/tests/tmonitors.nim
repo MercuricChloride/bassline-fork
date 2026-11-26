@@ -3,10 +3,10 @@ import bassline
 
 type Small = ref object of Track
 
-method keeps(self: Small, n: Node): bool =
+method keeps(self: Small, n: Value): bool =
   n.isKind(bNum)
 
-proc nodes(t: Track): seq[Node] =
+proc nodes(t: Track): seq[Value] =
   for i in 0 ..< t.len:
     case t[i]
     of Present(n): result.add n
@@ -43,6 +43,6 @@ suite "monitors":
     to.close
     let printed = Value.parseMany(readFile(path))
     check printed.len == 3
-    check printed[0].toNode == bl"(added 1 (said hi))"
-    check printed[1].toNode == bl"(revised 0 (present held) Absent)"
-    check printed[2].toNode == bl"(revised 1 (present (said hi)) (present (said bye)))"
+    check printed[0] == bl"(added 1 (said hi))"
+    check printed[1] == bl"(revised 0 (present held) Absent)"
+    check printed[2] == bl"(revised 1 (present (said hi)) (present (said bye)))"

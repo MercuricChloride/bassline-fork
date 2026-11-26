@@ -8,12 +8,8 @@ the nim stdlib uses string for often for binary data so I just decided
 to keep it as they had it to prevent casting / needless copying.
 
 This may change in the future, but for now this is how it's done.
-
-The file reads top to bottom: limits, kinds, bytes, numbers, the sorted
-containers, values, constructors, reification, reading and writing.
-Everything under Sugar at the end is convenience over what comes before
-it, and nothing before it leans on it.
 ]##
+{.push gcsafe.}
 from std/bitops import countTrailingZeroBits
 from std/strutils import parseBiggestInt
 from std/algorithm import sort, lowerBound, upperBound, binarySearch, isSorted
@@ -30,18 +26,19 @@ when not defined(js):
 
 const
   MaxDepth* {.intdefine.} = 64
-    ## The max frame depth a reader will handle for a single value before refusing
+    ## The max frame depth a reader will handle for a single value
+    ## before refusing
   MaxValueBytes* {.intdefine.} = 100 * 1024 * 1024
-    ## The max byte len a reader will handle for a single value before refusing
+    ## The max byte len a reader will handle for a single value before
+    ## refusing
   MaxAtomPayload* = uint32.high
     ## Max atom payload byte len as specified by the data model
   DefaultFrameCap* {.intdefine.} = 3
-    ## Default size of seqs for frames
-    ## 3 seems to be a good size
+    ## Default size of seqs for frames 3 seems to be a good size
   EndByte*: byte = 0xA0
   MarkBit*: byte = 0x08
 
-type BasslineError* = object of ValueError
+type BasslineError* = object of CatchableError
 
 template refuseWith*(err) {.dirty.} =
   ## gives a module its own `refuse` & `guard` templates
@@ -59,22 +56,37 @@ refuseWith BasslineError
 
 type
   Kind* = enum
-    bNil,
+    bNone
+    # This isn't a valid value kind in the data model, however it
+    # gives us a useful zero value that's distinct from bNil. It also
+    # makes the valid kind ordinals line up with the data model
+    bNil
     bNum, bText, bSym, bBytes,
     bList, bRec, bDict, bSet
+    bLive
+    # similar to bNone, this isn't a valid kind in the data model
+
   PartialValueKind* = enum
     pvNil, pvAtom, pvOpenFrame, pvCloseFrame
 
-func tag*(kind: Kind): byte =
-  byte(kind.ord + 1)
+const
+  WireKinds* = {bNil .. bSet}
+  ## The set of kinds valid according to the data model
+  SizedKinds* = {bNum .. bBytes}
+  ## The set of kinds that can have non zero len bits
+  AtomKinds* = {bNil .. bBytes}
+  FrameKinds* = {bList .. bSet}
 
 func headerData*(b: byte): tuple[kind: Kind, mark: bool, inlineLen: int] {.inline.} =
   let
     tag = int(b shr 4)
     mark = (b and MarkBit) != 0
-    len = int(b and 7)
+    len3 = int(b and 7)
   guard tag in 1..9, ("invalid tag: " & $tag)
-  (Kind(tag - 1), mark, len)
+  let kind = Kind(tag)
+  if kind notin SizedKinds:
+    guard len3 == 0, "lenbits should be zero for kind: " & $ kind
+  (kind, mark, len3)
 
 func partialKind*(b: byte): PartialValueKind {.inline.} =
   if b == EndByte:
@@ -89,6 +101,7 @@ func partialKind*(b: byte): PartialValueKind {.inline.} =
   of bList..bSet:
     guard h.inlineLen == 0, "frame lenBits must be 0"
     pvOpenFrame
+  else: refuse "unreachable"
 
 type Header = object
   valid: bool
@@ -572,122 +585,116 @@ proc toSortedSet*[T](self: openArray[T], sorted = false, unique = false): Sorted
 type
   Live* = ref object of RootObj
 
-  Node* = object
-    case
-    of Plain:
-      value*: Value
-    of Bound:
-      live*: Live
-
   Value* = object
-    mark*: bool
+    mark: bool
     case kind*: Kind
-    of bNil: discard
+    of bNone, bNil: discard
     of bNum:
-      vnum*: BNum
+      numVal*: BNum
     of bText, bSym, bBytes:
-      vstr*: string
+      strVal*: string
     of bList, bRec:
-      vseq*: seq[Node]
+      seqVal*: seq[Value]
     of bDict:
-      vdict*: SortedTable[Node, Node]
+      dictVal*: SortedTable[Value, Value]
     of bSet:
-      vset*: SortedSet[Node]
-
-func toNode*(self: sink Value): Node {.inline.} =
-  Plain(value: self)
-
-func toNode*(self: Live): Node =
-  Bound(live: self)
+      setVal*: SortedSet[Value]
+    of bLive:
+      liveVal*: Live
 
 method reified*(self: Live): Value {.base, sideEffect, raises: [BasslineError], gcsafe.} =
   refuse "reified must be implemented!"
 
-func isBound*(self: Node): bool =
-  case self
-  of Bound: true
-  else: false
+func mark*(self: Value): lent bool =
+  self.mark
 
-func isPlain*(self: Node): bool =
-  not self.isBound
+func `mark=`*(self: var Value, m: bool) =
+  case self.kind
+  of bNone, bLive: discard
+  else:
+    self.mark = m
 
-func asLive*(self: Node): Live =
-  case self
-  of Bound(v): v
-  else: refuse("not live")
+func isBound*(self: Value): bool =
+  self.kind == bLive
 
-func asValue*(self: Node): lent Value =
-  case self
-  of Plain(n):
-    return n
-  else: refuse("not data")
+func isNone*(self: Value): bool =
+  self.kind == bNone
 
-func asValue*(self: var Node): var Value =
-  case self
-  of Plain(n):
-    return n
-  else: refuse "not data"
+func isSome*(self: Value): bool =
+  self.kind != bNone
 
-func toValue*(self: sink Node): Value =
-  case self
-  of Plain(n):
-    return n
-  else: refuse("not data")
+func isPlain*(self: Value): bool =
+  self.kind in WireKinds
+
+func isAtom*(self: Value): bool =
+  self.kind in AtomKinds
+
+func isFrame*(self: Value): bool =
+  self.kind in FrameKinds
+
+template `or`*(a,b: Value): Value =
+  block:
+    let lhs = a
+    if lhs.isSome:
+      lhs
+    else:
+      b
+
+template `and`*(a,b: Value): Value =
+  block:
+    let lhs = a
+    if lhs.isSome:
+      b
+    else:
+      lhs
 
 # ================
 # Members
 # ================
 
-func isAtom*(self: Value): bool =
-  self.kind in {bNil..bBytes}
-
-func isFrame*(self: Value): bool =
-  self.kind in {bList..bSet}
-
 func len*(a: Value): int =
   case a.kind
   of bList, bRec:
-    a.vseq.len
+    a.seqVal.len
   of bDict:
-    a.vdict.len * 2
+    a.dictVal.len * 2
   of bSet:
-    a.vset.len
+    a.setVal.len
   else: 0
 
-func nth*(a: seq[Node], i: int): lent Node {.inline.} =
+func nth*(a: seq[Value], i: int): lent Value {.inline.} =
   guard i in 0..<a.len, "invalid index"
   return a[i]
 
-func nth*(a: Value, i: int): lent Node {.inline.} =
+func nth*(a: Value, i: int): lent Value {.inline.} =
   case a.kind
   of bList, bRec:
-    return a.vseq.nth(i)
+    return a.seqVal.nth(i)
   of bDict:
-    return a.vdict.nth(i)
+    return a.dictVal.nth(i)
   of bSet:
-    return a.vset.nth(i)
+    return a.setVal.nth(i)
   else: refuse("not a frame")
 
 func cmp*(a, b: Value): int {.raises: [BasslineError].}
-func cmp*(a, b: Node): int {.raises: [BasslineError].}
 func cmp*(a, b: Live): int
 
 func normalize*(self: var Value) =
   case self.kind
   of bDict:
-    self.vdict.data.sort(cmp)
-    guard self.vdict.data.allUnique, "dict normalized with duplicate keys"
+    self.dictVal.data.sort(cmp)
+    guard self.dictVal.data.allUnique, "dict normalized with duplicate keys"
   of bSet:
-    self.vset.data.sort(cmp)
-    guard self.vset.data.allUnique, "set normalized with duplicate elements"
+    self.setVal.data.sort(cmp)
+    guard self.setVal.data.allUnique, "set normalized with duplicate elements"
   else: discard
 
-iterator members*(a: Value): lent Node =
+iterator members*(a: Value): lent Value =
   if a.isFrame:
     for i in 0..<a.len:
       yield a.nth(i)
 
-iterator members*(v: var Value, changed: var bool): var Node =
+iterator members*(v: var Value, changed: var bool): var Value =
   template normalized(body) =
     var refused: bool
     try:
@@ -699,19 +706,19 @@ iterator members*(v: var Value, changed: var bool): var Node =
       if changed and not refused:
         v.normalize
   case v.kind
-  of bNil..bBytes: discard
   of bList, bRec:
-    for each in v.vseq.mitems:
+    for each in v.seqVal.mitems:
       yield each
   of bDict:
     normalized:
-      for each in v.vdict.data.mitems:
+      for each in v.dictVal.data.mitems:
         yield each.key
         yield each.val
   of bSet:
     normalized:
-      for each in v.vset.data.mitems:
+      for each in v.setVal.data.mitems:
         yield each
+  else: discard
 
 # ================
 # Order & hash
@@ -729,40 +736,26 @@ func cmp*(a, b: Value): int =
   a.mark ?? b.mark
 
   case a.kind
-  of bNil: 0
+  of bNone, bNil: 0
   of bNum:
-    cmpNums(a.vnum, b.vnum)
+    cmpNums(a.numVal, b.numVal)
   of bText, bSym, bBytes:
-    cmpShortlex(a.vstr, b.vstr)
+    cmpShortlex(a.strVal, b.strVal)
   of bList,bRec,bDict,bSet:
     for i in 0 ..< min(a.len, b.len):
       a.nth(i) ?? b.nth(i)
     cmp(b.len, a.len)
+  of bLive:
+    cmp(a.liveVal, b.liveVal)
 
-func cmp*(a, b: Node): int =
-  case a
-  of Bound(x):
-    case b
-    of Plain: 1
-    of Bound(y): cmp(x, y)
-  of Plain(x):
-    case b
-    of Bound: -1
-    of Plain(y): cmp(x, y)
+func `==`*(a, b: Value): bool =
+  cmp(a, b) == 0
 
-template ordered(T: typedesc) =
-  func `==`*(a, b: T): bool =
-    cmp(a, b) == 0
+func `<`*(a, b: Value): bool =
+  cmp(a, b) < 0
 
-  func `<`*(a, b: T): bool =
-    cmp(a, b) < 0
-
-  func `<=`*(a, b: T): bool =
-    cmp(a, b) <= 0
-
-ordered Live
-ordered Value
-ordered Node
+func `<=`*(a, b: Value): bool =
+  cmp(a, b) <= 0
 
 func hash*(self: Live): Hash =
   hash cast[pointer](self)
@@ -770,30 +763,28 @@ func hash*(self: Live): Hash =
 func hash*(self: Value): Hash =
   template finish =
     return !$h
+  if self.kind == bLive:
+    return self.liveVal.hash
   var h = self.kind.hash !& self.mark.hash
   case self.kind
-  of bNil:
+  of bNone, bNil:
     finish
   of bNum:
-    h = h !& self.vnum.hash
+    h = h !& self.numVal.hash
     finish
   of bText, bSym, bBytes:
-    h = h !& self.vstr.hash
+    h = h !& self.strVal.hash
     finish
   of bList, bRec:
-    h = h !& self.vseq.hash
+    h = h !& self.seqVal.hash
     finish
   of bDict:
-    h = h !& self.vdict.hash
+    h = h !& self.dictVal.hash
     finish
   of bSet:
-    h = h !& self.vset.hash
+    h = h !& self.setVal.hash
     finish
-
-func hash*(self: Node): Hash =
-  case self
-  of Bound(l): l.hash
-  of Plain(v): v.hash
+  of bLive: discard
 
 # ================
 # Constructors
@@ -805,29 +796,29 @@ func null*(mark = false): Value {.inline.} =
 func atom*(kind: Kind, payload: sink string, mark = false): Value {.inline.} =
   case kind
   of bNum:
-    Value(kind: bNum, mark: mark, vnum: initNum(payload))
+    Value(kind: bNum, mark: mark, numVal: initNum(payload))
   of bText, bSym:
     guard isValidUtf8(payload), "invalid utf8 bytes"
-    Value(kind: kind, mark: mark, vstr: payload)
+    Value(kind: kind, mark: mark, strVal: payload)
   of bBytes:
-    Value(kind: bBytes, mark: mark, vstr: payload)
+    Value(kind: bBytes, mark: mark, strVal: payload)
   else:
     refuse "not an atom"
 
-func frame*(kind: Kind, members: sink seq[Node], mark = false): Value =
+func frame*(kind: Kind, members: sink seq[Value], mark = false): Value =
   case kind
   of bList, bRec:
     guard kind == bList or members.len > 0, "record must have a head"
-    Value(kind: kind, mark: mark, vseq: members)
+    Value(kind: kind, mark: mark, seqVal: members)
   of bDict:
     guard members.len mod 2 == 0, "dict cannot have stranded keys"
     guard members.inDictOrder, "dict keys must be strictly ascending"
     let dict = fromRavel(members, sorted = true, unique = true)
-    Value(kind: bDict, mark: mark, vdict: dict)
+    Value(kind: bDict, mark: mark, dictVal: dict)
   of bSet:
     guard members.inSetOrder, "set elements must be strictly ascending"
     let els = toSortedSet(members, sorted = true, unique = true)
-    Value(kind: bSet, mark: mark, vset: els)
+    Value(kind: bSet, mark: mark, setVal: els)
   else:
     refuse "not a frame"
 
@@ -835,38 +826,24 @@ func frame*(kind: Kind, members: sink seq[Node], mark = false): Value =
 # Reification
 # ================
 
-func isPure*(self: Node): bool
-
 func isPure*(self: Value): bool =
+  if self.isBound: return false
   for each in self.members:
     if not each.isPure: return false
   true
 
-func isPure*(self: Node): bool =
-  case self
-  of Bound: false
-  of Plain(v): v.isPure
-
-# the two call each other, and Nim infers no effects around the cycle, so
-# both say they are gcsafe
-proc reify*(self: var Node, deep = false): bool {.discardable, gcsafe.}
-
-proc reify*(self: var Value, deep = false): bool {.discardable, gcsafe.} =
-  for each in self.members(result):
-    if each.reify(deep):
-      result = true
-
-proc reify*(self: var Node, deep = false): bool {.discardable, gcsafe.} =
-  case self
-  of Bound(l):
-    self = Plain(value: l.reified)
+proc reify*(self: var Value, deep = false): bool {.discardable.} =
+  if self.kind == bLive:
+    self = self.liveVal.reified
     if deep:
-      self.reify(true)
-    true
-  of Plain(self):
-    self.reify(deep)
+      self.reify(deep)
+    return true
+  else:
+    for each in self.members(result):
+      if each.reify(deep):
+        result = true
 
-proc reified*(self: sink Node): Node =
+proc reified*(self: sink Value): Value =
   discard self.reify(true)
   self
 
@@ -878,7 +855,7 @@ type
   OpenFrame = object
     kind: Kind
     mark: bool
-    members: seq[Node]
+    members: seq[Value]
 
   Reader* = object
     ## Holds state for reading CE in pieces. This includes a stack
@@ -968,7 +945,9 @@ proc readCE*(r: var Reader, src: openArray[char], pos: var int): bool =
     of pvOpenFrame:
       guard r.open.len < MaxDepth, "frames nested deeper than MaxDepth"
       let room = if r.frameCap > 0: r.frameCap else: DefaultFrameCap
-      r.open.add OpenFrame(kind: h.kind, mark: h.mark, members: newSeqOfCap[Node](room))
+      r.open.add OpenFrame(kind: h.kind,
+                           mark: h.mark,
+                           members: newSeqOfCap[Value](room))
       r.headLen = 0
       r.size += 1
       continue
@@ -988,7 +967,7 @@ proc readCE*(r: var Reader, src: openArray[char], pos: var int): bool =
       r.size = 0
       r.value = move v
       return true
-    r.open[^1].members.add toNode(move v)
+    r.open[^1].members.add move v
 
 iterator readEach*(r: var Reader, src: openArray[char]): Value =
   ## every value src finishes r carrying on from where it stopped
@@ -1021,8 +1000,9 @@ type
     e.writeClose()
 
 proc writeHeader(dst: var string, kind: Kind, mark: bool, len: int) =
+  guard kind in WireKinds, "invalid wire kind"
   let
-    k: byte = kind.tag
+    k: byte = kind.ord.byte
     m: byte = if mark: MarkBit else: 0
     l: byte = byte min(len, 7)
     h: byte = ((k shl 4) or m or l)
@@ -1049,29 +1029,24 @@ proc writeOpen*(dst: var string, kind: Kind, mark: bool) =
 proc writeClose*(dst: var string) =
   dst.add char(EndByte)
 
-proc write*(self: Node, enc: var Enc) {.gcsafe.}
-
-proc write*(n: Value, enc: var Enc) {.gcsafe.} =
+proc write*(n: Value, enc: var Enc) =
   mixin writeNull, writeAtom, writeOpen, writeClose
   case n.kind
+  of bNone:
+    refuse "cannot write a none value"
   of bNil:
     enc.writeNull(n.mark)
   of bNum:
-    enc.writeAtom(n.kind, n.mark, $n.vnum)
+    enc.writeAtom(n.kind, n.mark, $n.numVal)
   of bText, bSym, bBytes:
-    enc.writeAtom(n.kind, n.mark, n.vstr)
-  else:
+    enc.writeAtom(n.kind, n.mark, n.strVal)
+  of bList..bSet:
     enc.writeOpen(n.kind, n.mark)
     for each in n.members:
       each.write(enc)
     enc.writeClose
-
-proc write*(self: Node, enc: var Enc) =
-  case self
-  of Bound:
-    refuse "can only write a fully reified node"
-  of Plain(v):
-    v.write(enc)
+  of bLive:
+    refuse "cannot write a live value, must reify first"
 
 # ==================================================
 # Sugar
@@ -1085,6 +1060,7 @@ proc write*(self: Node, enc: var Enc) =
 
 func `$`*(kind: Kind): string =
   case kind
+  of bNone: "none"
   of bNil: "nil"
   of bNum: "number"
   of bText: "text"
@@ -1094,19 +1070,20 @@ func `$`*(kind: Kind): string =
   of bRec: "record"
   of bDict: "dict"
   of bSet: "set"
+  of bLive: "live"
 
-func parseKind*(s: string): Option[Kind] =
+func parseKind*(s: string): Kind =
   case s
-  of "nil": some bNil
-  of "number": some bNum
-  of "text": some bText
-  of "symbol": some bSym
-  of "bytes": some bBytes
-  of "list": some bList
-  of "record": some bRec
-  of "dict": some bDict
-  of "set": some bSet
-  else: none Kind
+  of "nil": bNil
+  of "number": bNum
+  of "text": bText
+  of "symbol": bSym
+  of "bytes": bBytes
+  of "list": bList
+  of "record": bRec
+  of "dict": bDict
+  of "set": bSet
+  else: bNone
 
 # ================
 # Number sugar
@@ -1232,120 +1209,91 @@ func strLen*(n: BNum): int =
 # Value Sugar
 # ================
 
-
 func `!`*(self: sink Value): Value =
-  self.mark = true
+  `mark=`(self, true)
   self
 
 func `~`*(self: sink Value): Value =
-  self.mark = false
+  `mark=`(self, false)
   self
 
-func `[]`*(self: Value, idx: int): lent Node =
+func `[]`*(self: Value, idx: int): lent Value =
   guard self.kind in {bList, bRec}, "invalid pos index"
-  guard idx < self.vseq.len, "out of bounds"
-  return self.vseq[idx]
+  guard idx < self.seqVal.len, "out of bounds"
+  return self.seqVal[idx]
 
-func `[]=`*(self: var Value, idx: int, val: sink Node) =
+func `[]=`*(self: var Value, idx: int, val: sink Value) =
   guard self.kind in {bList, bRec}, "invalid pos assignment"
-  guard idx < self.vseq.len, "out of bounds"
-  self.vseq[idx] = val
+  guard idx < self.seqVal.len, "out of bounds"
+  self.seqVal[idx] = val
 
-func `[]`*(self: Value, key: Node): lent Node =
+func `[]`*(self, key: Value): lent Value =
   guard self.kind == bDict, "invalid value index"
-  return self.vdict[key]
+  return self.dictVal[key]
 
-func `[]=`*(self: var Value, key: sink Node, val: sink Node) =
+func `[]=`*(self: var Value, key, val: sink Value) =
   guard self.kind == bDict, "invalid value assignment"
-  self.vdict[key] = val
+  self.dictVal[key] = val
 
-func contains*(self: Value, key: Node): bool =
+func contains*(self, key: Value): bool =
   case self.kind
   of bList, bRec:
-    key in self.vseq
+    key in self.seqVal
   of bDict:
-    self.vdict.indexOf(key) != -1
+    self.dictVal.indexOf(key) != -1
   of bSet:
-    key in self.vset
+    key in self.setVal
   else: refuse "not a frame"
 
-func incl*(self: var Value, val: sink Node) =
+func incl*(self: var Value, val: sink Value) =
   guard self.kind == bSet, "invalid incl"
-  self.vset.incl val
+  self.setVal.incl val
 
-# ================
-# Node Sugar
-# ================
+func Null*(mark = false): Value =
+  null(mark)
 
-func contains*(self: Node, i: int): bool =
-  case self
-  of Bound: false
-  of Plain(v):
-    v.kind in {bList, bRec} and i < v.len
+func Num*(n: SomeInteger, mark = false): Value =
+  Value(kind: bNum, mark: mark, numVal: initNum(n))
 
-func contains*(self: Node, key: Node): bool =
-  case self
-  of Bound: false
-  of Plain(v):
-    case v.kind
-    of bDict:
-      key in v.vdict
-    of bSet:
-      key in v.vset
-    else: false
+func Num*(n: sink BigInt, mark = false): Value =
+  Value(kind: bNum, mark: mark, numVal: initNum(n))
 
-func `[]`*(self: Node, i: int): lent Node =
-  guard i in self, "invalid slot access"
-  return self.asValue[i]
+func Num*(s: sink string, mark = false): Value =
+  atom(bNum, s, mark)
 
-func `[]`*(self: Node, key: Node): lent Node =
-  guard key in self, "inavlid key access"
-  return self.asValue[key]
+func Text*(s: sink string, mark = false): Value =
+  atom(bText, s, mark)
 
-func `!`*(self: sink Node): Node =
-  self.asValue.mark = true
-  self
+func Sym*(s: sink string, mark = false): Value =
+  atom(bSym, s, mark)
 
-func `~`*(self: sink Node): Node =
-  self.asValue.mark = false
-  self
+func Bytes*(s: sink string, mark = false): Value =
+  atom(bBytes, s, mark)
 
-func Null*(mark = false): Node =
-  Plain(value: null(mark))
+func List*(els: sink seq[Value], mark = false): Value =
+  frame(bList, els, mark)
 
-func Num*(n: SomeInteger, mark = false): Node =
-  Plain(value: Value(kind: bNum, mark: mark, vnum: initNum(n)))
+func Rec*(els: sink seq[Value], mark = false): Value =
+  frame(bRec, els, mark)
 
-func Num*(n: sink BigInt, mark = false): Node =
-  Plain(value: Value(kind: bNum, mark: mark, vnum: initNum(n)))
+func Dict*(els: sink seq[(Value, Value)], mark = false): Value =
+  Value(kind: bDict, mark: mark, dictVal: els.toSortedTable)
 
-func Num*(s: sink string, mark = false): Node =
-  Plain(value: atom(bNum, s, mark))
+func Set*(els: sink seq[Value], mark = false): Value =
+  Value(kind: bSet, mark: mark, setVal: els.toSortedSet)
 
-func Text*(s: sink string, mark = false): Node =
-  Plain(value: atom(bText, s, mark))
+func Bound*(s: Live): Value =
+  Value(kind: bLive, liveVal: s)
 
-func Sym*(s: sink string, mark = false): Node =
-  Plain(value: atom(bSym, s, mark))
+converter toValue*(self: Live): Value =
+  Bound(self)
 
-func Bytes*(s: sink string, mark = false): Node =
-  Plain(value: atom(bBytes, s, mark))
-
-func List*(els: sink seq[Node], mark = false): Node =
-  Plain(value: frame(bList, els, mark))
-
-func Rec*(els: sink seq[Node], mark = false): Node =
-  Plain(value: frame(bRec, els, mark))
-
-func Dict*(els: sink seq[(Node, Node)], mark = false): Node =
-  Plain(value: Value(kind: bDict, mark: mark, vdict: els.toSortedTable))
-
-func Set*(els: sink seq[Node], mark = false): Node =
-  Plain(value: Value(kind: bSet, mark: mark, vset: els.toSortedSet))
+template None*: Value =
+  Value()
 
 type
-  BSet* = SortedSet[Node]
-  BDict* = SortedTable[Node, Node]
+  BSet* = SortedSet[Value]
+  BDict* = SortedTable[Value, Value]
 
 const
   marked* = some true
@@ -1362,24 +1310,12 @@ proc isKind*(self: Value, kinds: set[Kind], marked = anyMark): bool =
 proc isKind*(self: Value, kind: Kind, marked = anyMark): bool =
   self.isKind({kind}, marked)
 
-proc isKind*(self: Node, kinds: set[Kind], marked = anyMark): bool =
-  case self
-  of Plain(v): v.isKind(kinds, marked)
-  of Bound: false
-
-proc isKind*(self: Node, kind: Kind, marked = anyMark): bool =
-  self.isKind({kind}, marked)
-
-proc rewrite*(self: var Node,
-              p: proc(n: Value): bool,
-              f: proc(n: var Node)): bool {.discardable.} =
-  case self
-  of Bound:
-    return false
-  of Plain(n):
-    if p(n):
-      f(self)
-      return true
-    for each in n.members(result):
-      if each.rewrite(p,f):
-        result = true
+proc rewrite*(self: var Value,
+              p: proc(n: Value): bool {.gcsafe.},
+              f: proc(n: var Value) {.gcsafe.}): bool {.discardable.} =
+  if p(self):
+    f(self)
+    return true
+  for each in self.members(result):
+    if each.rewrite(p,f):
+      result = true

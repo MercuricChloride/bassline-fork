@@ -7,8 +7,8 @@ var reader = initReader()
 let cases = reader.readAll(readFile(Corpus / "corpus.blb"))
 doAssert not reader.starved
 
-func payload(n: Node): string =
-  n.asValue.vstr
+func payload(n: Value): string =
+  n.strVal
 
 proc ce(v: Value): string =
   v.write(result)
@@ -50,7 +50,7 @@ suite "ce":
     matchValue c:
     of "(ce $name $value $bytes)":
       test name.payload:
-        check value.asValue.ce == bytes.payload
+        check value.ce == bytes.payload
         landsOnly bytes.payload.land, bytes.payload
     else: discard
 
@@ -77,7 +77,7 @@ suite "reads":
       test text.payload:
         check text.payload.reads
         if text.payload.reads:
-          check Value.parse(text.payload) == value.asValue
+          check Value.parse(text.payload) == value
     else: discard
 
 suite "refuses":
@@ -101,5 +101,5 @@ suite "document":
     matchValue c:
     of "(document $text $values)":
       test text.payload:
-        check Value.parseMany(text.payload).mapIt(it.toNode) == values.asValue.vseq
+        check Value.parseMany(text.payload) == values.seqVal
     else: discard

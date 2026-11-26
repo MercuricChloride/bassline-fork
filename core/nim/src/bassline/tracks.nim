@@ -16,11 +16,11 @@ type
     case
     of Absent: discard
     of Present:
-      n*: Node
+      n*: Value
 
   Track* = ref object of Live
     kept: seq[Entry]
-    staged: Deque[Node]
+    staged: Deque[Value]
     monitors: seq[Monitor]
     writing, turning: bool
 
@@ -64,7 +64,7 @@ proc stage(self: var Draft, i: int, entry: sink Entry) =
   if entry != self.source.kept[i]:
     self.swaps.add Swap(idx: i, entry: entry)
 
-proc `[]=`*(self: var Draft, i: int, n: sink Node) =
+proc `[]=`*(self: var Draft, i: int, n: sink Value) =
   self.stage(i, Present(n: n))
 
 proc delete*(self: var Draft, i: int) =
@@ -113,7 +113,7 @@ iterator attached*(self: Track): Monitor =
 # A track hears its own writes through these, before any monitor does, so a
 # subclass can keep what `keeps` and its own queries read.
 
-method keeps*(self: Track, n: Node): bool {.base.} =
+method keeps*(self: Track, n: Value): bool {.base.} =
   ## Called when an addition reaches the front of this track's queue.
   true
 
@@ -145,7 +145,7 @@ template notify(self: Track, err: var ref CatchableError,
       capture(err):
         hook(monitor, args)
 
-proc admit(self: Track, n: sink Node, err: var ref CatchableError): Contribution =
+proc admit(self: Track, n: sink Value, err: var ref CatchableError): Contribution =
   var keep = false
   capture(err):
     keep = self.keeps(n)
@@ -209,8 +209,8 @@ template turn*(self: Track, body: untyped) =
   else:
     body
 
-proc add*(self: Track, n: sink Node): Contribution {.discardable.} =
-  ## Adds a node to the track, or stages the node for writing
+proc add*(self: Track, n: sink Value): Contribution {.discardable.} =
+  ## Adds a value to the track, or stages the value for writing
   ## if this is called while we are writing. Outside a turn it is a turn of
   ## its own
   if self.writing:
@@ -250,8 +250,8 @@ template reviseIt*(self: Track, body: untyped): untyped =
 
 method reified*(self: Track): Value =
   var
-    kept = newSeq[Node]()
-    monitors = newSeq[Node]()
+    kept = newSeq[Value]()
+    monitors = newSeq[Value]()
   for each in self.kept:
     case each
     of Present(n):
@@ -264,13 +264,13 @@ method reified*(self: Track): Value =
     if each.isNil:
       continue
     try:
-      monitors.add toNode each.reified
+      monitors.add each.reified
     except CatchableError:
       continue
 
   let (k, h) = (List(kept), List(monitors))
 
-  toValue bl"!(track $k $h)"
+  bl"!(track $k $h)"
 
 # ================
 # Monitor

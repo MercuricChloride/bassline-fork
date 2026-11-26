@@ -10,11 +10,11 @@ type
 
 method reified(self: File): Value =
   let path = Text(self.path)
-  toValue bl"!(file $path)"
+  bl"!(file $path)"
 
 method reified(self: Folder): Value =
-  let files = self.files.mapIt(it.toNode)
-  toValue bl"!(folder @files)"
+  let files = self.files.mapIt(Bound it)
+  bl"!(folder @files)"
 
 let
   a = File(path: getTempDir() / "t_micro_values_a.txt")
@@ -23,54 +23,69 @@ let
 for f in [a, b]:
   f.path.writeFile("")
 
-suite "live nodes":
-  test "a live node sorts after every plain one and equals only itself":
+suite "live values":
+  test "a live value sorts after every plain one and equals only itself":
     let
       plain = Num(0)
-      live = Live().toNode
-      other = Live().toNode
+      live = Bound Live()
+      other = Bound Live()
     check plain < live
     check plain != live
     check live == live
     check live != other
 
   test "a live member is the host object it was made from":
-    let held = List(@[a.toNode, b.toNode])
+    let held = List(@[Bound a, Bound b])
     check not held.isPure
-    check File(held[0].asLive) == a
-    File(held[0].asLive).path.writeFile("hello")
+    check File(held[0].liveVal) == a
+    File(held[0].liveVal).path.writeFile("hello")
     check a.path.readFile == "hello"
 
   test "reified reads every live member as its value":
-    let held = Set(@[a.toNode, b.toNode])
-    check held.reified == Set(@[a.reified.toNode, b.reified.toNode])
+    let held = Set(@[Bound a, Bound b])
+    check held.reified == Set(@[a.reified, b.reified])
     check held.reified.isPure
 
   test "reify goes one level unless it goes deep":
-    let folder = Folder(files: @[a, b]).toNode
+    let folder: Value = Folder(files: @[a, b])
     var once = folder
     once.reify
     check not once.isPure
-    check once[1] == a.toNode
+    check once[1] == Bound a
     var deep = folder
     deep.reify(deep = true)
     check deep.isPure
     check deep == folder.reified
 
-  test "a node prints as what it stands for, all the way down":
-    let folder = Folder(files: @[a, b]).toNode
+  test "a value prints as what it stands for, all the way down":
+    let folder: Value = Folder(files: @[a, b])
     check $folder == $folder.reified
-    check Value.parse($folder).toNode == folder.reified
+    check Value.parse($folder) == folder.reified
 
-  test "a node is written once it is reified, and reads back the same":
-    let folder = Folder(files: @[a, b]).toNode
+  test "a value is written once it is reified, and reads back the same":
+    let folder: Value = Folder(files: @[a, b])
     var refused: string
     expect BasslineError:
       folder.write(refused)
     var bytes: string
     folder.reified.write(bytes)
     var reader = initReader()
-    check reader.readOne(bytes).toNode == folder.reified
+    check reader.readOne(bytes) == folder.reified
+
+  test "cannot mark None":
+    var
+      n = None
+    check not n.mark
+    n.mark = true
+    check not n.mark
+    check not mark !n
+
+  test "cannot mark Live":
+    var folder: Value = Folder(files: @[a, b])
+    check not folder.mark
+    folder.mark = true
+    check not folder.mark
+    check not mark !folder
 
 for f in [a, b]:
   f.path.removeFile

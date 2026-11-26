@@ -2,6 +2,8 @@ import std/[sequtils, strutils, sugar]
 import petit_parser
 import ./micro
 
+refuseWith BasslineError
+
 type TextParser[T] = Parser[string, T]
 
 const Delims* = " \t\n\r[]{}():'\";!"
@@ -46,13 +48,13 @@ proc space*(): TextParser[Nothing] =
   chars(" \t\n\r", "whitespace").skip / (ch(';') & neg(newline()).star).skip
 
 proc basslineValue*(
-    extensions: seq[TextParser[Node]] = @[], reserved: seq[string] = @[]
-): TextParser[Node] =
+    extensions: seq[TextParser[Value]] = @[], reserved: seq[string] = @[]
+): TextParser[Value] =
   ## One value, bare. `extensions` are tried before a symbol, and the
   ## `reserved` words are never read as one.
   let
     ws = space()
-    value = undefined[string, Node]("value")
+    value = undefined[string, Value]("value")
     form = value.trim(ws)
     ends = notAhead(noneOf(Delims, "symbol character"))
 
@@ -68,7 +70,7 @@ proc basslineValue*(
       .flatten("number")
       .where(n => n != "-0", "a number")
       .map(n => Num(n.replace("_", ""), false))
-    nilTok = (str("nil") & ends).map(_ => null().toNode)
+    nilTok = (str("nil") & ends).map(_ => null())
     text = quoted('"').map((s: sink string) => Text(s, false))
     quotedSymbol = quoted('\'').map((s: sink string) => Sym(s, false))
     bare = noneOf(Delims, "symbol character").plus.flatten("symbol")
@@ -82,7 +84,7 @@ proc basslineValue*(
     # a bool, since an Option of the empty Nothing reads as none in the VM (Nim 2.4.0)
     marked = (ch('!') & ends).skip.map(_ => true).optional(false)
     atom = (rawAtom & marked).map(
-      proc(m: sink (Node, bool)): auto =
+      proc(m: sink (Value, bool)): auto =
         if m[1]:
           ! move m[0]
         else:
@@ -90,54 +92,54 @@ proc basslineValue*(
     )
 
     list = delimited(ch('['), ch(']').trim(ws), form.star).map(
-        (items: sink seq[Node]) => List(items, false)
+        (items: sink seq[Value]) => List(items, false)
       )
     record = delimited(ch('('), ch(')').trim(ws), form.plus).map(
-        (items: sink seq[Node]) => Rec(items, false)
+        (items: sink seq[Value]) => Rec(items, false)
       )
     colon = ch(':').trim(ws)
     entries = ((form & colon).pick(0) & form).star
     members = form.star
-    repeatedKey = failure[string, Node]("keys that do not repeat")
-    repeatedMember = failure[string, Node]("members that do not repeat")
+    repeatedKey = failure[string, Value]("keys that do not repeat")
+    repeatedMember = failure[string, Value]("members that do not repeat")
     # the first member, read once, decides between a dict and a set
     braced = (form & (colon & form).pick(1).optional).callCC(
-      proc(next: TextParser[(Node, Option[Node])], ctx: Context[string]): Result[Node] =
+      proc(next: TextParser[(Value, Option[Value])], ctx: Context[string]): Result[Value] =
         var f = next.parseOn(ctx)
         if not f.isSuccess:
-          return failedAs(Node, f)
+          return failedAs(Value, f)
         var (k, v) = f.take
         if v.isSome:
           var r = entries.parseOn(ctx.at(f.pos))
           if not r.isSuccess:
-            return failedAs(Node, r)
+            return failedAs(Value, r)
           var es = r.take
           es.insert((move k, move v.get), 0)
           let
             written = es.len
             dict = Dict(es)
-          if dict.asValue.vdict.len < written:
-            return judged[string, Node](repeatedKey, ctx.at(r.pos))
+          if dict.dictVal.len < written:
+            return judged[string, Value](repeatedKey, ctx.at(r.pos))
           succeed(dict, r.pos)
         else:
           var r = members.parseOn(ctx.at(f.pos))
           if not r.isSuccess:
-            return failedAs(Node, r)
+            return failedAs(Value, r)
           var items = r.take
           items.insert(move k, 0)
           let
             written = items.len
             set = Set(items)
-          if set.asValue.len < written:
-            return judged[string, Node](repeatedMember, ctx.at(r.pos))
+          if set.len < written:
+            return judged[string, Value](repeatedMember, ctx.at(r.pos))
           succeed(set, r.pos)
     )
     emptyDict = colon.map(_ => Dict(@[], false))
-    emptySet = epsilon[string, Node](Set(@[], false))
+    emptySet = epsilon[string, Value](Set(@[], false))
     braces = delimited(ch('{'), ch('}').trim(ws), emptyDict / braced / emptySet)
     frame = list / record / braces
     markedFrame = (ch('!') & frame).pick(1).map(
-        proc(m: sink Node): auto =
+        proc(m: sink Value): auto =
           ! m
       )
 
@@ -145,16 +147,16 @@ proc basslineValue*(
   value
 
 proc basslineForm*(
-    extensions: seq[TextParser[Node]] = @[], reserved: seq[string] = @[]
-): TextParser[Node] =
+    extensions: seq[TextParser[Value]] = @[], reserved: seq[string] = @[]
+): TextParser[Value] =
   ## One value and the space around it.
   basslineValue(extensions, reserved).trim(space())
 
-proc basslineParser*(): TextParser[Node] =
+proc basslineParser*(): TextParser[Value] =
   ## Exactly one value.
   basslineForm().complete.resolve
 
-proc basslineDocument*(): TextParser[seq[Node]] =
+proc basslineDocument*(): TextParser[seq[Value]] =
   ## Any number of values, including none.
   basslineForm().star.trim(space()).complete.resolve
 
@@ -197,37 +199,38 @@ proc writeText(n: Value, dst: var string) =
   template writeMark() =
     if n.mark:
       dst.add("!")
-
   case n.kind
+  of bNone:
+    refuse "cannot write a none value"
   of bNil:
     dst.add("nil")
     writeMark()
   of bNum:
-    dst.add($n.vnum)
+    dst.add($n.numVal)
     writeMark()
   of bText:
     dst.add('"')
-    dst.add(n.vstr.escaped('"'))
+    dst.add(n.strVal.escaped('"'))
     dst.add('"')
     writeMark()
   of bSym:
-    if n.vstr.isBareSpelling:
-      dst.add n.vstr
+    if n.strVal.isBareSpelling:
+      dst.add n.strVal
     else:
       dst.add('\'')
-      dst.add(n.vstr.escaped('\''))
+      dst.add(n.strVal.escaped('\''))
       dst.add('\'')
     writeMark()
   of bBytes:
     dst.add("0x")
-    dst.add(n.vstr.toHex)
+    dst.add(n.strVal.toHex)
     writeMark()
   of bList, bRec, bSet:
     writeMark()
     dst.add(n.kind.openChar)
     let hi = n.len - 1
     for i in 0 .. hi:
-      n.nth(i).asValue.writeText(dst)
+      n.nth(i).writeText(dst)
       if i != hi:
         dst.add(' ')
     dst.add(n.kind.closeChar)
@@ -236,7 +239,7 @@ proc writeText(n: Value, dst: var string) =
     dst.add(n.kind.openChar)
     let hi = n.len - 1
     for i in 0 .. hi:
-      n.nth(i).asValue.writeText(dst)
+      n.nth(i).writeText(dst)
       if i != hi:
         if i mod 2 == 0:
           dst.add(": ")
@@ -245,6 +248,8 @@ proc writeText(n: Value, dst: var string) =
     if n.len == 0:
       dst.add(':')
     dst.add(n.kind.closeChar)
+  of bLive:
+    refuse "cannot write a live value"
 
 proc toBlText*(self: Value): string =
   if self.isPure:
@@ -254,37 +259,23 @@ proc toBlText*(self: Value): string =
     own.reify(deep = true)
     own.writeText(result)
 
-proc toBlText*(self: Node): string =
-  if self.isPure:
-    self.asValue.writeText(result)
-  else:
-    var own = self
-    own.reify(deep = true)
-    own.asValue.writeText(result)
-
 proc `$`*(self: Value): string =
-  self.toBlText
-
-proc `$`*(self: Node): string =
   self.toBlText
 
 # the grammar is built once a thread, the first time it reads
 var
-  oneValue {.threadvar.}: TextParser[Node]
-  document {.threadvar.}: TextParser[seq[Node]]
+  oneValue {.threadvar.}: TextParser[Value]
+  document {.threadvar.}: TextParser[seq[Value]]
 
 proc parse*(_: typedesc[Value], s: string): Value =
   ## the one value s spells
   if oneValue.isNil:
     oneValue = basslineParser()
   var r = oneValue.parse(s)
-  var read = r.take
-  move read.asValue
+  r.take
 
 proc parseMany*(_: typedesc[Value], s: string): seq[Value] =
   if document.isNil:
     document = basslineDocument()
   var r = document.parse(s)
-  var read = r.take
-  for each in read.mitems:
-    result.add move each.asValue
+  r.take

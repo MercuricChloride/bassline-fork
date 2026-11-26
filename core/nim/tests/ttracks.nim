@@ -14,12 +14,12 @@ method added(self: Listener, i: int, entry: Entry) =
 method revised(self: Listener, previous: openArray[Swap]) =
   if not self.onRevise.isNil: self.onRevise(previous)
 
-method keeps(self: Unique, n: Node): bool =
+method keeps(self: Unique, n: Value): bool =
   for i in 0..<self.len:
     if self[i] == Present(n: n): return false
   true
 
-method keeps(self: Gate, n: Node): bool =
+method keeps(self: Gate, n: Value): bool =
   if n == bl"bad": raise newException(ValueError, "admission failed")
   true
 

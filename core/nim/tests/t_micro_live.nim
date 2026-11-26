@@ -10,8 +10,7 @@ type
     key, val: Value
 
 method reified*(self: Binding): Value =
-  let (k,v) = (self.key.toNode, self.val.toNode)
-  toValue bl"($k $v)"
+  bl"($self.key $self.val)"
 
 proc maybeBind*(self: Binding, val: sink Value) =
   if self.key != val: return
@@ -22,13 +21,13 @@ proc maybeBind*(self: Binding, val: sink Value) =
     self.bound = true
 
 proc newBinding*(key: sink Value): Binding =
-  Binding(key: key)
+  Binding(key: key, val: null)
 
 proc setBindings(self: var Value): bool {.discardable.} =
   if self.kind != bSet: return
   var changed: bool
   for each in self.members(changed):
-    each = newBinding(each.toValue).toNode
+    each = Bound newBinding(each)
     changed = true
   changed
 
@@ -40,9 +39,9 @@ proc main =
   echo something[1][0]
   echo something[2][bl"foo"]
 
-  bindings.asValue.setBindings
+  bindings.setBindings
 
-  for each in bindings.asValue.members:
+  for each in bindings.members:
     echo each
 
 main()

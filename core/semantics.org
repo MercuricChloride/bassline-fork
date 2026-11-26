@@ -1,0 +1,133 @@
+#+title: Bassline Core
+
+* Introduction
+
+This directory contains various implementations of Bassline's
+core. The primary implementation is the nim version as this is what I
+spend the most time working on.
+
+The core of Bassline should implement:
+- The [[file:~/prg/bassline/data-model.org][data model]] and it's associated constraints
+- A runtime representation for Bassline values
+- A binary decoder and encoder for Bassline values
+- The textual syntax reader / writer
+
+* Useful semantics for Bassline values
+
+Bassline doesn't have any root semantics so feel free to ignore this
+if you know better or disagree. However when programming with Bassline
+certain semantics for the runtime representation of values allow for a
+nicer programmer experience. So I will describe these here to provide
+guidance when building an implementation of Bassline.
+
+** Value semantics & reference semantics
+
+Bassline is extremely late bound, which means most Bassline programs
+perform binding as part of their normal operation. This can lead to a
+design tension when mixing programming styles that use references to
+"live" objects (such as a resolved file handle) and "dead" values
+(described by the data model). An ergonomic implementation of Bassline
+should use a polymorphic value type that can support both dead objects
+and the live objects they denote within the same type.
+
+The nim implementation is a good reference for how to do this. We
+define a =Node= case object (sum type) with two possible
+representations. A =Plain(Value)= and a =Bound(Live)=. The Plain value is
+the "dead" representation that mimics the structures in the data
+model. The "live" variant is an inheritable ref object.
+
+This allows us to copy references to the live objects, meaning that
+once a node is bound, it can be shared by consumers while keeping
+value semantics for the plain case.
+
+ #+BEGIN_SRC nim
+   type
+     Live* = ref object of RootObj
+
+     Node* = object
+       case
+       of Plain:
+         value*: Value
+       of Bound:
+         live*: Live
+
+     Value* = object
+       mark*: bool
+       case kind*: Kind
+       of bNil: discard
+       of bNum:
+         vnum*: BNum
+       of bText, bSym, bBytes:
+         vstr*: string
+       of bList, bRec:
+         vseq*: seq[Node]
+       of bDict:
+         vdict*: SortedTable[Node, Node]
+       of bSet:
+         vset*: SortedSet[Node]
+
+ #+END_SRC
+
+There is only one required method for live objects, =reified=, which
+allows a live object to denote itself as a value. This isn't required
+to be a perfect denotation, nor is it required to be
+determinstic. It's just how the value by default denotes itself.
+
+#+BEGIN_SRC nim
+  method reified*(self: Live): Value
+#+END_SRC
+
+Two things I think are worth noting in the design here:
+
+1. This split allows for use of live objects within our frame types
+2. The reified method returns a Value which keeps things productive,
+   but doesn't require making a wrapper object understand how to
+   denote it's children if they are live.
+
+** Frame interfaces
+
+NOTE: This isn't implemented yet and simply some thoughts on semantics
+
+One design tension with the =Node= approach is that it blurs the line
+between whether something should be treated as a value or as a live
+object since their overlap isn't well defined currently.
+
+Currently we have =to/asValue= as node, which allows us to work with a
+owned / lent Value from a node. As well as =toNode= to turn a =Value/Live=
+into a =Node=.
+
+These work but they are rather ugly in my opinion. We have similar
+kinds of friction when working with =Value= itself, since frame members
+are nodes.
+
+One potential remedy for this would be to simply consolidate the Value
+representation into a single type where the discriminant enum includes
+the live type. So something like:
+
+#+BEGIN_SRC nim
+  type
+    ValueKind* = enum
+      vkNone, vkNil,
+      vkNum, vkText, vkSym, vkBytes,
+      vkList, vkRec, vkDict, vkSet,
+      vkLive
+
+    Live* = ref object of RootObj
+
+    Value* = object
+      mark*: bool
+      case kind*: ValueKind
+      of vkNone, vkNil: discard
+      of vkNum:
+        numVal*: BNum
+      of vkText, vkSym, vkBytes:
+        strVal*: string
+      of vkList, vkRec:
+        seqVal*: seq[Value]
+      of vkDict:
+        dictVal*: SortedTable[Value, Value]
+      of vkDict:
+        setVal*: SortedSet[Value]
+      of vkLive:
+        liveVal*: Live
+#+END_SRC
