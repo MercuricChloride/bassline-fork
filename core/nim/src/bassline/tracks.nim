@@ -12,21 +12,15 @@ type
     sourceTrack, targetTrack: Track
     moving: bool
 
-  Entry* = object
-    case
-    of Absent: discard
-    of Present:
-      n*: Value
-
   Track* = ref object of Live
-    kept: seq[Entry]
+    kept: seq[Value]
     staged: Deque[Value]
     monitors: seq[Monitor]
     writing, turning: bool
 
   Swap* = object
     idx*: int
-    entry*: Entry
+    val*: Value
 
   ReviseProc* = proc(draft: var Draft)
 
@@ -34,43 +28,29 @@ type
     source: Track
     swaps: seq[Swap]
 
-func `==`*(a, b: Entry): bool =
-  case a
-  of Absent:
-    case b
-    of Absent: true
-    of Present: false
-  of Present(x):
-    case b
-    of Absent: false
-    of Present(y): x == y
-
 proc len*(self: Draft): int =
   if self.source.isNil: 0 else: self.source.kept.len
 
-proc `[]`*(self: Draft, i: int): lent Entry =
+proc `[]`*(self: Draft, i: int): lent Value =
   guard i in 0..<self.len, "index out of bounds"
   for s in self.swaps:
     if s.idx == i:
-      return s.entry
+      return s.val
   return self.source.kept[i]
 
-proc stage(self: var Draft, i: int, entry: sink Entry) =
+proc `[]=`*(self: var Draft, i: int, val: sink Value) =
   guard i in 0..<self.len, "index out of bounds"
   for s in self.swaps.mitems:
     if s.idx == i:
-      s.entry = entry
+      s.val = val
       return
-  if entry != self.source.kept[i]:
-    self.swaps.add Swap(idx: i, entry: entry)
-
-proc `[]=`*(self: var Draft, i: int, n: sink Value) =
-  self.stage(i, Present(n: n))
+  if val != self.source.kept[i]:
+    self.swaps.add Swap(idx: i, val: val)
 
 proc delete*(self: var Draft, i: int) =
-  self.stage(i, Absent())
+  self[i] = None
 
-method added*(self: Monitor, i: int, entry: Entry) {.base.} =
+method added*(self: Monitor, i: int, val: Value) {.base.} =
   discard
 
 method revised*(self: Monitor, swaps: openArray[Swap]) {.base.} =
@@ -95,13 +75,7 @@ proc len*(self: Track): int =
 proc contains*(self: Track, i: int): bool =
   i in 0..<self.len
 
-proc `[]`*(self: Track, i: int): lent Entry =
-  return self.kept[i]
-
-proc `[]`*(self: Track, i: BackwardsIndex): lent Entry =
-  return self.kept[i]
-
-proc `[]`*(self: Track, i: Slice[int]): seq[Entry] =
+proc `[]`*(self: Track, i: int): lent Value =
   return self.kept[i]
 
 iterator attached*(self: Track): Monitor =
@@ -117,7 +91,7 @@ method keeps*(self: Track, n: Value): bool {.base.} =
   ## Called when an addition reaches the front of this track's queue.
   true
 
-method added*(self: Track, i: int, entry: Entry) {.base.} =
+method added*(self: Track, i: int, val: Value) {.base.} =
   discard
 
 method revised*(self: Track, swaps: openArray[Swap]) {.base.} =
@@ -152,7 +126,7 @@ proc admit(self: Track, n: sink Value, err: var ref CatchableError): Contributio
   if not keep:
     return Contribution.Ignored
 
-  self.kept.add Present(n: move n)
+  self.kept.add n
   let i = self.kept.high
   self.notify(err, added, i, self.kept[i])
   Contribution.Kept
@@ -235,9 +209,9 @@ proc revise*(self: Track, cb: ReviseProc) =
   self.change(err):
     var draft = Draft(source: self)
     cb(draft)
-    draft.swaps.keepItIf(self.kept[it.idx] != it.entry)
+    draft.swaps.keepItIf(self.kept[it.idx] != it.val)
     for s in draft.swaps.mitems:
-      swap(self.kept[s.idx], s.entry)
+      swap(self.kept[s.idx], s.val)
     if draft.swaps.len > 0:
       changed = true
       self.notify(err, revised, draft.swaps)
@@ -253,10 +227,9 @@ method reified*(self: Track): Value =
     kept = newSeq[Value]()
     monitors = newSeq[Value]()
   for each in self.kept:
-    case each
-    of Present(n):
-      kept.add bl"(present $n)"
-    of Absent:
+    if not each.isNone:
+      kept.add bl"(present $each)"
+    else:
       kept.add bl"Absent"
 
   let snapshot = self.monitors

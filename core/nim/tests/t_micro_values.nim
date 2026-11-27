@@ -47,7 +47,7 @@ suite "live values":
     check held.reified.isPure
 
   test "reify goes one level unless it goes deep":
-    let folder: Value = Folder(files: @[a, b])
+    let folder = Bound Folder(files: @[a, b])
     var once = folder
     once.reify
     check not once.isPure
@@ -58,12 +58,12 @@ suite "live values":
     check deep == folder.reified
 
   test "a value prints as what it stands for, all the way down":
-    let folder: Value = Folder(files: @[a, b])
+    let folder = Bound Folder(files: @[a, b])
     check $folder == $folder.reified
     check Value.parse($folder) == folder.reified
 
   test "a value is written once it is reified, and reads back the same":
-    let folder: Value = Folder(files: @[a, b])
+    let folder = Bound Folder(files: @[a, b])
     var refused: string
     expect BasslineError:
       folder.write(refused)
@@ -81,7 +81,7 @@ suite "live values":
     check not mark !n
 
   test "cannot mark Live":
-    var folder: Value = Folder(files: @[a, b])
+    var folder = Bound Folder(files: @[a, b])
     check not folder.mark
     folder.mark = true
     check not folder.mark

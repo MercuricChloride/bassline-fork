@@ -109,7 +109,7 @@ proc codegen(v: Value): NimNode =
   of bNone:
     refuse "cannot codegen for a none value"
   of bNil:
-    newCall(bindSym"Null", mark)
+    newCall(bindSym"null", mark)
   of bNum:
     let n = if v.numVal.isInt: newLit(v.numVal.asInt) else: newLit($v.numVal)
     newCall(bindSym"Num", n, mark)

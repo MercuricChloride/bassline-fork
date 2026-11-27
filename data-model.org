@@ -4,14 +4,15 @@
 #+title: Bassline Data Model
 
 * Overview
+
 This document describes the canonical data model for Bassline as well
 as the rationale driving these decisions.
 
 The goal of Bassline is to offer a way of building programs that can
 meaningfully coordinate and evolve without requiring a central
-authority, shared vocabulary, or shared semantics. The data model provides
-a floor for this goal by defining the utterances two parties can share
-before any common ground exists.
+authority, shared vocabulary, or shared semantics. The data model
+provides a floor for this goal by defining the utterances two parties
+can share before any common ground exists.
 
 The data model defines a grammatical foundation of: atomic values, how
 they can be arranged to express framing, as well as an explicit way to
@@ -47,7 +48,6 @@ The data model is syntax free, so any syntax you can provide that
 supports what we describe is fair game, with one exception: identity
 of values. Values acquire identity through exactly one canonical
 encoding (CE).
-
 
 *** What the data model includes and doesn't include
 
@@ -89,8 +89,6 @@ Two kinds that other formats include and we deliberately leave out:
   should be expressed as vocabulary. For example =(dec 15 -1)=
   for 15 x 10^-1 or a rational number as =(rat 42 54)=.
 
-
-
 * Data Model
 ** The Value Space
 
@@ -107,7 +105,7 @@ Any value may carry a *mark*, shifting its meaning from "something" to
 All values form proper trees. Cycles cannot be expressed and MUST be
 rejected at process boundaries.
 
-Note that atoms have internal structure at the representation level,
+Note thatl atoms have internal structure at the representation level,
 but atomhood is about the value space. That is to say an atom has no
 constituents that are themselves values.
 
@@ -164,8 +162,7 @@ A sequence of raw bytes, gives us a binary datatype.
 *** Frames
 
 While these frames can technically be used to represent each other,
-they each exist for a distinct purpose and are considered distinct
-types.
+they each exist for a distinct purpose and are distinct types.
 
 **** Lists (Ordered Framing)
 
@@ -192,7 +189,6 @@ CE bytes of its keys.
 
 Duplicate KEYs or non-ascending keys in a dictionary is a decoding error.
 
-
 **** Sets (Unordered Unique framing)
 
 An "unordered" collection of unique values. Duplicate values is a parse
@@ -200,7 +196,6 @@ error.
 
 The canonical form of a set is sorted lexicographically by the CE bytes of
 its members, with the same caveat as dictionaries.
-
 
 ** Marked Values
 
@@ -232,14 +227,12 @@ different grammatical forms that the sender can use and the receiver
 can differentiate. Giving us an explicit instruction form for
 messages.
 
-
 *** Evaluation of a marked value is outside of values
 
 Evaluation is not part of the data model, we simply have a way of
 expressing values that "want" evaluation but are still values. Any
 evaluation of a marked value is totally disjoint from the value space
 and exits it.
-
 
 * Canonical Binary Encoding
 
@@ -278,7 +271,7 @@ particular never as null.
 
 Scalars (tags =0x2= through =0x5=) state their payload length in bytes.
 
-The length is encoded as a big-endian uint in 4 different sizes.
+The length is encoded as a big-endian uint in 3 different sizes.
 
 The size of the length is tiered as follows
 

@@ -8,9 +8,8 @@ method keeps(self: Small, n: Value): bool =
 
 proc nodes(t: Track): seq[Value] =
   for i in 0 ..< t.len:
-    case t[i]
-    of Present(n): result.add n
-    of Absent: discard
+    if not t[i].isNone:
+      result.add t[i]
 
 suite "monitors":
   test "a relay offers what is held when it joins, then each addition, and no revision":

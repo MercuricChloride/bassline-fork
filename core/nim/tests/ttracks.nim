@@ -3,20 +3,20 @@ import bassline
 
 type
   Listener = ref object of Monitor
-    onAdd: proc(i: int, entry: Entry)
+    onAdd: proc(i: int, val: Value)
     onRevise: proc(previous: openArray[Swap])
   Unique = ref object of Track
   Gate = ref object of Track
 
-method added(self: Listener, i: int, entry: Entry) =
-  if not self.onAdd.isNil: self.onAdd(i, entry)
+method added(self: Listener, i: int, val: Value) =
+  if not self.onAdd.isNil: self.onAdd(i, val)
 
 method revised(self: Listener, previous: openArray[Swap]) =
   if not self.onRevise.isNil: self.onRevise(previous)
 
 method keeps(self: Unique, n: Value): bool =
   for i in 0..<self.len:
-    if self[i] == Present(n: n): return false
+    if self[i] == n: return false
   true
 
 method keeps(self: Gate, n: Value): bool =
@@ -27,7 +27,7 @@ suite "track writes":
   test "immediate and queued additions use the current admission policy":
     let t = Unique()
     var receipts: seq[Contribution]
-    let listener = Listener(onAdd: proc(i: int, entry: Entry) =
+    let listener = Listener(onAdd: proc(i: int, val: Value) =
       if i == 0:
         receipts.add t.add(bl"reply")
         receipts.add t.add(bl"reply"))
@@ -36,28 +36,28 @@ suite "track writes":
     check receipts == @[Contribution.Staged, Contribution.Staged]
     check t.add(bl"reply") == Contribution.Ignored
     check t.len == 2
-    check t[1] == Present(n: bl"reply")
+    check t[1] == bl"reply"
 
   test "changed and unchanged revisions drain additions in the same order":
     for changed in [false, true]:
       let t = Track()
       t.add bl"original"
-      var seen: seq[Entry]
+      var seen: seq[Value]
       var revisions = 0
-      let responder = Listener(onAdd: proc(i: int, entry: Entry) =
-        if entry == Present(n: bl"first"):
+      let responder = Listener(onAdd: proc(i: int, val: Value) =
+        if val == bl"first":
           check t.add(bl"third") == Contribution.Staged)
       let watcher = Listener()
-      watcher.onAdd = proc(i: int, entry: Entry) =
+      watcher.onAdd = proc(i: int, val: Value) =
         check i == seen.len + 1
-        seen.add entry
+        seen.add val
       watcher.onRevise = proc(previous: openArray[Swap]) =
         inc revisions
         check seen.len == 0
         check previous.len == 1
         check previous[0].idx == 0
-        check previous[0].entry == Present(n: bl"original")
-        check t[0] == Present(n: bl"edited")
+        check previous[0].val == bl"original"
+        check t[0] == bl"edited"
       responder.track = t
       watcher.track = t
       t.reviseIt:
@@ -65,7 +65,7 @@ suite "track writes":
         if not changed: it[0] = bl"original"
         check t.add(bl"first") == Contribution.Staged
         check t.add(bl"second") == Contribution.Staged
-      check seen == @[Present(n: bl"first"), Present(n: bl"second"), Present(n: bl"third")]
+      check seen == @[bl"first", bl"second", bl"third"]
       check revisions == ord(changed)
 
   test "a refused draft keeps the committed slots and discards staged adds":
@@ -74,40 +74,40 @@ suite "track writes":
     expect BasslineError:
       t.reviseIt:
         it[0] = bl"edited"
-        check it[0] == Present(n: bl"edited")
-        check t[0] == Present(n: bl"original")
+        check it[0] == bl"edited"
+        check t[0] == bl"original"
         check t.add(bl"discarded") == Contribution.Staged
         it.delete(it.len)
-    check t[0] == Present(n: bl"original")
+    check t[0] == bl"original"
     check t.add(bl"next") == Contribution.Kept
     check t.len == 2
 
   test "a failing admission drains later entries and releases the writer":
     let t = Gate()
-    let listener = Listener(onAdd: proc(i: int, entry: Entry) =
+    let listener = Listener(onAdd: proc(i: int, val: Value) =
       if i == 0:
         t.add bl"bad"
         t.add bl"later")
     listener.track = t
     expect ValueError: discard t.add(bl"first")
     check t.len == 2
-    check t[1] == Present(n: bl"later")
+    check t[1] == bl"later"
     t.reviseIt: it.delete(0)
-    check t[0] == Absent()
+    check t[0] == None
     check t.add(bl"next") == Contribution.Kept
 
   test "failed hooks surface after the committed revision and queued additions":
     let t = Track()
     t.add bl"original"
-    var seen: seq[Entry]
+    var seen: seq[Value]
     let failing = Listener()
     failing.onRevise = proc(previous: openArray[Swap]) =
       check t.add(bl"from-hook") == Contribution.Staged
       raise newException(ValueError, "revision observer failed")
-    failing.onAdd = proc(i: int, entry: Entry) =
+    failing.onAdd = proc(i: int, val: Value) =
       raise newException(ValueError, "addition observer failed")
     failing.track = t
-    let watcher = Listener(onAdd: proc(i: int, entry: Entry) = seen.add entry)
+    let watcher = Listener(onAdd: proc(i: int, val: Value) = seen.add val)
     watcher.track = t
     var failure = ""
     try:
@@ -117,11 +117,11 @@ suite "track writes":
     except ValueError as e:
       failure = e.msg
     check failure == "revision observer failed"
-    check t[0] == Absent()
-    check seen == @[Present(n: bl"from-draft"), Present(n: bl"from-hook")]
+    check t[0] == None
+    check seen == @[bl"from-draft", bl"from-hook"]
     expect ValueError:
       t.reviseIt: t.add bl"from-empty-draft"
-    check seen[^1] == Present(n: bl"from-empty-draft")
+    check seen[^1] == bl"from-empty-draft"
 
   test "a monitor can detach during a revision without skipping the next one":
     let t = Track()
@@ -143,12 +143,12 @@ type
   Late = ref object of Monitor
     done: bool
 
-method added(self: Turns, i: int, entry: Entry) = self.heard.add "added " & $i
+method added(self: Turns, i: int, val: Value) = self.heard.add "added " & $i
 method revised(self: Turns, swaps: openArray[Swap]) = self.heard.add "revised"
 method ended(self: Turns) = self.heard.add "ended"
 
-method added(self: Echo, i: int, entry: Entry) =
-  if entry == Present(n: bl"ping"):
+method added(self: Echo, i: int, val: Value) =
+  if val == bl"ping":
     self.track.add bl"pong"
 
 method ended(self: Late) =

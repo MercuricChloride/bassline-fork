@@ -7,32 +7,26 @@ type
   Relay* = ref object of Monitor
     into*: Track
 
-proc toValue(entry: Entry): Value =
-  case entry
-  of Present(n): bl"(present $n)"
-  of Absent: bl"Absent"
+proc written(slot: Value): Value =
+  if slot.isNone: bl"Absent" else: bl"(present $slot)"
 
-method added*(self: Printer, i: int, entry: Entry) =
+method added*(self: Printer, i: int, val: Value) =
   # what a track held before it joined isn't a change, so isn't printed
   let to = if self.to.isNil: stdout else: self.to
-  case entry
-  of Present(n):
+  if not val.isNone:
     let at = Num(i)
-    to.writeLine $bl"(added $at $n)"
-  of Absent:
-    discard
+    to.writeLine $bl"(added $at $val)"
 
 method revised*(self: Printer, swaps: openArray[Swap]) =
   let to = if self.to.isNil: stdout else: self.to
   for s in swaps:
-    let (at, was, now) = (Num(s.idx), s.entry.toValue, self.track[s.idx].toValue)
+    let (at, was, now) = (Num(s.idx), s.val.written, self.track[s.idx].written)
     to.writeLine $bl"(revised $at $was $now)"
 
 # a revision is the holder's own, so only what was added is relayed
-method added*(self: Relay, i: int, entry: Entry) =
-  case entry
-  of Present(n): self.into.add n
-  of Absent: discard
+method added*(self: Relay, i: int, val: Value) =
+  if not val.isNone:
+    self.into.add val
 
 method joined*(self: Relay) =
   for i in 0 ..< self.track.len:

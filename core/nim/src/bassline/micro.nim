@@ -48,9 +48,6 @@ template refuseWith*(err) {.dirty.} =
   template guard(cond: untyped, msg: string) {.used.} =
     if not (cond): refuse(msg)
 
-  template guard(cond: untyped) {.used.} =
-    if not (cond): refuse("guard failed: ", astToStr(cond))
-
 refuseWith BasslineError
 
 # ================
@@ -247,28 +244,6 @@ func isValidUtf8*(str: string): bool =
   str.toBytes.isValidUtf8
 
 # ================
-# Frame Laws
-# ================
-
-proc inDictOrder*[T](ravel: openArray[T]): bool =
-  mixin cmp
-  if ravel.len mod 2 != 0:
-    return false
-  if ravel.len > 2:
-    for i in countup(2, ravel.high, 2):
-      if cmp(ravel[i-2], ravel[i]) >= 0:
-        return false
-  true
-
-proc inSetOrder*[T](members: openArray[T]): bool =
-  mixin cmp
-  if members.len > 1:
-    for i in 1..<members.len:
-      if cmp(members[i-1], members[i]) >= 0:
-        return false
-  true
-
-# ================
 # Numbers
 # ================
 
@@ -385,214 +360,14 @@ proc allUnique*[T](self: openArray[T]): bool =
       return false
   true
 
-# ================
-# Assoc
-# ================
-
-type Assoc*[K, V] = object
-  key: K
-  val: V
-
-proc `$`*[K, V](self: Assoc[K, V]): string =
-  $self.key & ": " & $self.val
-
-proc cmp*[K, V](a, b: Assoc[K, V]): int =
-  mixin cmp
-  cmp(a.key, b.key)
-
-proc cmp*[K, V](a: Assoc[K, V], k: K): int =
-  mixin cmp
-  cmp(a.key, k)
-
-proc `<`*[K, V](a, b: Assoc[K, V]): bool =
-  cmp(a, b) < 0
-
-proc initAssoc[K, V](key: sink K, val: sink V): Assoc[K, V] =
-  Assoc[K, V](key: key, val: val)
-
-# ================
-# Sorted Table
-# ================
-
-type SortedTable*[K, V] = object
-  data: seq[Assoc[K, V]]
-  count: int
-
-proc indexOf[K, V](self: SortedTable[K, V], key: K): int =
-  self.data.binarySearch(key, cmp)
-
-proc contains*[K, V](self: SortedTable[K, V], key: K): bool =
-  self.indexOf(key) != -1
-
-proc len*[K, V](self: SortedTable[K, V]): int =
-  self.data.len
-
-proc nth*[K, V](self: SortedTable[K, V], i: int): lent V {.inline.} =
-  guard i in 0 ..< self.len*2, "invalid index"
-  if i mod 2 == 0:
-    return self.data[i div 2].key
-  else:
-    return self.data[i div 2].val
-
-proc `[]`*[K, V](self: SortedTable[K, V], key: K): lent V =
-  let i = self.indexOf(key)
-  guard i != -1: "key not found"
-  return self.data[i].val
-
-proc `[]`*[K, V](self: var SortedTable[K, V], key: K): var V =
-  let i = self.indexof(key)
-  guard i != -1: "key not found"
-  return self.data[i].val
-
-proc `[]=`*[K, V](self: var SortedTable[K, V], key: sink K, val: sink V) =
-  let i = self.indexOf(key)
-  if i == -1:
-    let idx = self.data.lowerBound(key, cmp)
-    self.data.insert(initAssoc(key, val), idx)
-  else:
-    self.data[i].val = val
-
-proc delete*[K, V](self: var SortedTable[K, V], key: K) =
-  let i = self.indexOf(key)
-  if i != -1:
-    self.data.delete(i)
-
-iterator items*[K, V](self: SortedTable[K, V]): lent V =
-  for i in 0 ..< self.data.len:
-    yield self.data[i].val
-
-iterator pairs*[K, V](self: SortedTable[K, V]): (lent K, lent V) =
-  for i in 0 ..< self.data.len:
-    yield (self.data[i].key, self.data[i].val)
-
-iterator mpairs*[K, V](self: var SortedTable[K, V]): (lent K, var V) =
-  for i in 0 ..< self.data.len:
-    yield (self.data[i].key, self.data[i].val)
-
-proc hash*[K, V](self: SortedTable[K, V]): Hash =
-  mixin hash
-  for k, v in self:
-    result = result !& k.hash !& v.hash
-  result = !$result
-
-proc take*[K, V](self: sink SortedTable[K, V]): seq[(K, V)] =
-  result = newSeq[(K, V)](self.len)
-  for i in 0 ..< self.len:
-    result[i] = (move self.data[i].key, move self.data[i].val)
-
-proc takeRavel*[T](self: sink SortedTable[T, T]): seq[T] =
-  result = newSeqOfCap[T](self.len * 2)
-  for i in 0 ..< self.len:
-    result.add move self.data[i].key
-    result.add move self.data[i].val
-
-proc toSortedTable*[K, V](
-    self: sink seq[(K, V)], sorted = false, unique = false
-): SortedTable[K, V] =
-  result.data.setLen(self.len)
-
-  for i, e in self.mpairs:
-    result.data[i] = initAssoc(move e[0], move e[1])
-
-  if not sorted:
-    result.data.sort(cmp[Assoc[K, V]])
-  if not unique:
-    result.data.dedup
-
-proc toSortedTable*[K, V](
-    self: openArray[(K, V)], sorted = false, unique = false
-): SortedTable[K, V] =
-  toSortedTable[K, V](@self, sorted, unique)
-
-proc fromRavel*[T](
-    self: sink seq[T], sorted = false, unique = false
-): SortedTable[T, T] =
-  guard self.len mod 2 == 0, "stranded key"
-  var data = newSeqOfCap[(T, T)](self.len div 2)
-  for i in countup(1, self.high, 2):
-    data.add (move self[i - 1], move self[i])
-  toSortedTable(data, sorted, unique)
-
-proc fromRavel*[T](
-    self: openArray[T], sorted = false, unique = false
-): SortedTable[T, T] =
-  fromRavel(@self, sorted, unique)
-
-# ================
-# Sorted Set
-# ================
-
-type SortedSet*[T] = object
-  data: seq[T]
-
-proc indexOf[T](self: SortedSet[T], item: T): int =
-  mixin cmp
-  self.data.binarySearch(item, cmp)
-
-proc contains*[T](self: SortedSet[T], item: T): bool =
-  self.indexOf(item) != -1
-
-proc hash*[T](self: SortedSet[T]): Hash =
-  mixin hash
-  for each in self.data:
-    result = result !& each.hash
-  result = !$result
-
-proc incl*[T](self: var SortedSet[T], item: sink T) =
-  mixin cmp
-  let i = self.data.lowerBound(item, cmp)
-
-  if i < self.data.len and self.data[i] == item:
-    return
-
-  self.data.insert(item, i)
-
-proc incl*[T](self: var SortedSet[T], other: SortedSet[T]) =
-  for each in other:
-    self.incl each
-
-proc excl*[T](self: var SortedSet[T], item: T) =
-  mixin cmp
-  let i = self.indexOf(item)
-  if i != -1:
-    self.data.delete(i)
-
-func len*[T](self: SortedSet[T]): int =
-  self.data.len
-
-func nth*[T](self: SortedSet[T], i: int): lent T {.inline.} =
-  guard i in 0 ..< self.data.len, "invalid index"
-  return self.data[i]
-
-iterator items*[T](self: SortedSet[T]): lent T =
-  for i in 0 ..< self.data.len:
-    yield self.data[i]
-
-proc take*[T](self: sink SortedSet[T]): seq[T] =
-  self.data
-
-proc toSortedSet*[T](self: sink seq[T], sorted = false, unique = false): SortedSet[T] =
-  mixin cmp
-  if not sorted:
-    self.sort(cmp)
-  if not unique:
-    self.dedup
-  result.data = self
-
-proc toSortedSet*[T](self: openArray[T], sorted = false, unique = false): SortedSet[T] =
-  toSortedSet[T](@self, sorted, unique)
-
-# ================
-# Values
-# ================
-
 type
   Live* = ref object of RootObj
 
   Value* = object
     mark: bool
     case kind*: Kind
-    of bNone, bNil: discard
+    of bNone, bNil:
+      discard
     of bNum:
       numVal*: BNum
     of bText, bSym, bBytes:
@@ -600,27 +375,74 @@ type
     of bList, bRec:
       seqVal*: seq[Value]
     of bDict:
-      dictVal*: SortedTable[Value, Value]
+      dictVal*: BDict
     of bSet:
-      setVal*: SortedSet[Value]
+      setVal*: BSet
     of bLive:
       liveVal*: Live
 
-  BSet* = SortedSet[Value]
-  BDict* = SortedTable[Value, Value]
+  Assoc = object
+    key, val: Value
 
+  BDict* = object
+    data: seq[Assoc]
 
-method reified*(self: Live): Value {.base, sideEffect, raises: [BasslineError], gcsafe.} =
-  refuse "reified must be implemented!"
+  BSet* = object
+    data: seq[Value]
 
-func mark*(self: Value): lent bool =
-  self.mark
+func cmp*(a, b: Value): int {.raises: [BasslineError].}
+func `==`*(a, b: Value): bool {.raises: [BasslineError].}
+func hash*(self: Value): Hash {.raises: [].}
 
-func `mark=`*(self: var Value, m: bool) =
-  case self.kind
-  of bNone, bLive: discard
-  else:
-    self.mark = m
+# private singleton zero value so we can return a lent Nothing
+var nothing {.threadvar.}: Value
+
+# ================
+# Frame Laws
+# ================
+
+proc inDictOrder*(ravel: openArray[Value]): bool =
+  ## checks whether `ravel` is a sequence alternating KVKV where each
+  ## key is strictly ascending with no duplicates as the data model
+  ## describes a well formed dictionary to be
+  if ravel.len mod 2 != 0:
+    return false
+  if ravel.len > 2:
+    for i in countup(2, ravel.high, 2):
+      if cmp(ravel[i-2], ravel[i]) >= 0:
+        return false
+  true
+
+proc inSetOrder*(members: openArray[Value]): bool =
+  ## checks whether `members` is strictly ascending with no duplicates
+  ## as the data model describes a well formed set to be
+  if members.len > 1:
+    for i in 1..<members.len:
+      if cmp(members[i-1], members[i]) >= 0:
+        return false
+  true
+
+# ================
+# Assoc
+# ================
+
+func key*(self: Assoc): lent Value =
+  return self.key
+
+func val*(self: Assoc): lent Value =
+  return self.val
+
+proc cmp*(a, b: Assoc): int =
+  cmp(a.key, b.key)
+
+proc cmp*(a: Assoc, b: Value): int =
+  cmp(a.key, b)
+
+proc `<`*(a, b: Assoc): bool =
+  cmp(a, b) < 0
+
+proc initAssoc(key, val: sink Value): Assoc =
+  Assoc(key: key, val: val)
 
 func isBound*(self: Value): bool =
   self.kind == bLive
@@ -657,6 +479,187 @@ template `and`*(a,b: Value): Value =
       lhs
 
 # ================
+# BDict
+# ================
+
+proc indexOf(self: BDict, key: Value): int =
+  if key.isNone: -1
+  else: self.data.binarySearch(key, cmp)
+
+proc contains*(self: BDict, key: Value): bool =
+  self.indexOf(key) != -1
+
+proc len*(self: BDict): int =
+  self.data.len
+
+proc nth*(self: BDict, i: int): lent Value {.inline.} =
+  guard i in 0 ..< self.len*2, "invalid index"
+  if i mod 2 == 0:
+    return self.data[i div 2].key
+  else:
+    return self.data[i div 2].val
+
+proc `[]`*(self: BDict, key: Value): lent Value =
+  let i = self.indexOf(key)
+  if i == -1:
+    return nothing
+  else:
+    return self.data[i].val
+
+proc `[]=`*(self: var BDict, key: Value, val: sink Value) =
+  if isNone key or val:
+    return
+  let i = self.indexOf(key)
+  if i == -1:
+    let idx = self.data.lowerBound(key, cmp)
+    self.data.insert(initAssoc(key, val), idx)
+  else:
+    self.data[i].val = val
+
+proc delete*(self: var BDict, key: Value) =
+  let i = self.indexOf(key)
+  if i != -1:
+    self.data.delete(i)
+
+iterator items*(self: BDict): lent Value =
+  for i in 0 ..< self.data.len:
+    yield self.data[i].val
+
+iterator entries*(self: BDict): lent Assoc =
+  for i in 0 ..< self.data.len:
+    yield self.data[i]
+
+iterator pairs*(self: BDict): (lent Value, lent Value) =
+  for i in 0 ..< self.data.len:
+    yield (self.data[i].key, self.data[i].val)
+
+iterator mpairs*(self: var BDict): (lent Value, var Value) =
+  for i in 0 ..< self.data.len:
+    yield (self.data[i].key, self.data[i].val)
+    guard self.data[i].val.isSome:
+      "cannot set a dict val to none while iterating with mpairs"
+
+proc hash*(self: BDict): Hash =
+  for k, v in self:
+    result = result !& k.hash !& v.hash
+  result = !$result
+
+proc take*(self: sink BDict): seq[(Value, Value)] =
+  result = newSeq[(Value, Value)](self.len)
+  for i in 0 ..< self.len:
+    result[i] = (move self.data[i].key, move self.data[i].val)
+
+proc takeRavel*(self: sink BDict): seq[Value] =
+  result = newSeqOfCap[Value](self.len * 2)
+  for i in 0 ..< self.len:
+    result.add move self.data[i].key
+    result.add move self.data[i].val
+
+proc toBDict*(
+    self: sink seq[(Value, Value)], sorted = false, unique = false
+): BDict =
+  result.data.setLen(self.len)
+
+  for i, e in self.mpairs:
+    result.data[i] = initAssoc(move e[0], move e[1])
+
+  if not sorted:
+    result.data.sort(cmp)
+  if not unique:
+    result.data.dedup
+
+proc toBDict*(
+    self: openArray[(Value, Value)], sorted = false, unique = false
+): BDict =
+  toBDict(@self, sorted, unique)
+
+proc fromRavel*(
+    self: sink seq[Value], sorted = false, unique = false
+): BDict =
+  guard self.len mod 2 == 0, "stranded key"
+  var data = newSeqOfCap[(Value, Value)](self.len div 2)
+  for i in countup(1, self.high, 2):
+    data.add (move self[i - 1], move self[i])
+  toBDict(data, sorted, unique)
+
+proc fromRavel*(
+    self: openArray[Value], sorted = false, unique = false
+): BDict =
+  fromRavel(@self, sorted, unique)
+
+# ================
+# BSet
+# ================
+
+iterator items*(self: BSet): lent Value =
+  for i in 0 ..< self.data.len:
+    yield self.data[i]
+
+proc indexOf(self: BSet, item: Value): int =
+  self.data.binarySearch(item, cmp)
+
+proc contains*(self: BSet, item: Value): bool =
+  self.indexOf(item) != -1
+
+proc hash*(self: BSet): Hash =
+  for each in self.data:
+    result = result !& each.hash
+  result = !$result
+
+proc incl*(self: var BSet, item: sink Value) =
+  let i = self.data.lowerBound(item, cmp)
+
+  if i < self.data.len and self.data[i] == item:
+    return
+
+  self.data.insert(item, i)
+
+proc incl*(self: var BSet, other: BSet) =
+  for each in other:
+    self.incl each
+
+proc excl*(self: var BSet, item: Value) =
+  let i = self.indexOf(item)
+  if i != -1:
+    self.data.delete(i)
+
+func len*(self: BSet): int =
+  self.data.len
+
+func nth*(self: BSet, i: int): lent Value {.inline.} =
+  guard i in 0 ..< self.data.len, "invalid index"
+  return self.data[i]
+
+proc take*(self: sink BSet): seq[Value] =
+  self.data
+
+proc toBSet*(self: sink seq[Value], sorted = false, unique = false): BSet =
+  if not sorted:
+    self.sort(cmp)
+  if not unique:
+    self.dedup
+  result.data = self
+
+proc toBSet*(self: openArray[Value], sorted = false, unique = false): BSet =
+  toBSet(@self, sorted, unique)
+
+# ================
+# Values
+# ================
+
+method reified*(self: Live): Value {.base, sideEffect, raises: [BasslineError], gcsafe.} =
+  refuse "reified must be implemented!"
+
+func mark*(self: Value): lent bool =
+  self.mark
+
+func `mark=`*(self: var Value, m: bool) =
+  case self.kind
+  of bNone, bLive: discard
+  else:
+    self.mark = m
+
+# ================
 # Members
 # ================
 
@@ -684,7 +687,6 @@ func nth*(a: Value, i: int): lent Value {.inline.} =
     return a.setVal.nth(i)
   else: refuse("not a frame")
 
-func cmp*(a, b: Value): int {.raises: [BasslineError].}
 func cmp*(a, b: Live): int
 
 func normalize*(self: var Value) =
@@ -711,7 +713,7 @@ iterator members*(v: var Value, changed: var bool): var Value =
     var refused: bool
     try:
       body
-    except CatchableError:
+    except BasslineError:
       refused = true
       raise
     finally:
@@ -802,8 +804,11 @@ func hash*(self: Value): Hash =
 # Constructors
 # ================
 
-func null*(mark = false): Value {.inline.} =
-  Value(kind: bNil, mark: mark)
+template null*: Value =
+  Value(kind: bNil)
+
+template null*(m: bool): Value =
+  Value(kind: bNil, mark: m)
 
 func atom*(kind: Kind, payload: sink string, mark = false): Value {.inline.} =
   case kind
@@ -829,7 +834,7 @@ func frame*(kind: Kind, members: sink seq[Value], mark = false): Value =
     Value(kind: bDict, mark: mark, dictVal: dict)
   of bSet:
     guard members.inSetOrder, "set elements must be strictly ascending"
-    let els = toSortedSet(members, sorted = true, unique = true)
+    let els = toBSet(members, sorted = true, unique = true)
     Value(kind: bSet, mark: mark, setVal: els)
   else:
     refuse "not a frame"
@@ -1044,7 +1049,6 @@ proc writeClose*(dst: var string) =
   dst.add char(EndByte)
 
 proc write*(n: Value, enc: var Enc) =
-  mixin writeNull, writeAtom, writeOpen, writeClose
   case n.kind
   of bNone:
     refuse "cannot write a none value"
@@ -1231,25 +1235,35 @@ func `~`*(self: sink Value): Value =
   `mark=`(self, false)
   self
 
-func `[]`*(self: Value, idx: int): lent Value =
-  guard self.kind in {bList, bRec}, "invalid pos index"
-  guard idx < self.seqVal.len, "out of bounds"
-  return self.seqVal[idx]
+proc `[]`*(self: Value, idx: int): lent Value =
+  guard self.kind in {bList, bRec}, "cannot index value"
+  if idx in 0..<self.seqVal.len:
+    return self.seqVal[idx]
+  else:
+    return nothing
 
 func `[]=`*(self: var Value, idx: int, val: sink Value) =
   guard self.kind in {bList, bRec}, "invalid pos assignment"
   guard idx < self.seqVal.len, "out of bounds"
+  guard not val.isNone, "cannot set a none value"
   self.seqVal[idx] = val
 
-func `[]`*(self, key: Value): lent Value =
+proc `[]`*(self, key: Value): lent Value =
   guard self.kind == bDict, "invalid value index"
-  return self.dictVal[key]
+  if key.isNone:
+    return nothing
+  else:
+    return self.dictVal[key]
 
 func `[]=`*(self: var Value, key, val: sink Value) =
   guard self.kind == bDict, "invalid value assignment"
+  if isNone key or val:
+    return
   self.dictVal[key] = val
 
 func contains*(self, key: Value): bool =
+  if isNone self or key:
+    return false
   case self.kind
   of bList, bRec:
     key in self.seqVal
@@ -1263,8 +1277,18 @@ func incl*(self: var Value, val: sink Value) =
   guard self.kind == bSet, "invalid incl"
   self.setVal.incl val
 
-func Null*(mark = false): Value =
-  null(mark)
+proc add*(self: var Value, val: sink Value) =
+  doAssert self.kind in FrameKinds
+  if val.isNone:
+    return
+  case self.kind
+  of bList, bRec:
+    self.seqVal.add val
+  of bDict:
+    self[val[0]] = val[1]
+  of bSet:
+    self.setVal.incl val
+  else: discard
 
 func Num*(n: SomeInteger, mark = false): Value =
   Value(kind: bNum, mark: mark, numVal: initNum(n))
@@ -1291,16 +1315,14 @@ func Rec*(els: sink seq[Value], mark = false): Value =
   frame(bRec, els, mark)
 
 func Dict*(els: sink seq[(Value, Value)], mark = false): Value =
-  Value(kind: bDict, mark: mark, dictVal: els.toSortedTable)
+  Value(kind: bDict, mark: mark, dictVal: els.toBDict)
 
 func Set*(els: sink seq[Value], mark = false): Value =
-  Value(kind: bSet, mark: mark, setVal: els.toSortedSet)
+  Value(kind: bSet, mark: mark, setVal: els.toBSet)
 
 func Bound*(s: Live): Value =
+  guard not s.isNil, "s cannot be nil"
   Value(kind: bLive, liveVal: s)
-
-converter toValue*(self: Live): Value =
-  Bound(self)
 
 template None*: Value =
   Value()
@@ -1329,3 +1351,28 @@ proc rewrite*(self: var Value,
   for each in self.members(result):
     if each.rewrite(p,f):
       result = true
+
+{.pop gcsafe.}
+
+when isMainModule:
+
+  proc main() =
+    let
+      key = Sym"hello"
+      val = Sym"world"
+      idk = Num 123
+
+    var
+      foo = List @[]
+      bar = Dict @{:}
+
+    echo "foo before: ", foo[0] or idk
+    echo "bar before: ", bar[key] or idk
+
+    foo.add val
+    bar.add Rec @[key, val]
+
+    echo "foo after: ", foo[0] or idk
+    echo "bar after: ", bar[key] or idk
+
+  main()
