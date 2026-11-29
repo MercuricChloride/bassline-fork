@@ -36,7 +36,7 @@ suite "live values":
 
   test "a live member is the host object it was made from":
     let held = List(@[Bound a, Bound b])
-    check not held.isPure
+    check not held.isReified
     check File(held[0].liveVal) == a
     File(held[0].liveVal).path.writeFile("hello")
     check a.path.readFile == "hello"
@@ -44,17 +44,17 @@ suite "live values":
   test "reified reads every live member as its value":
     let held = Set(@[Bound a, Bound b])
     check held.reified == Set(@[a.reified, b.reified])
-    check held.reified.isPure
+    check held.reified.isReified
 
   test "reify goes one level unless it goes deep":
     let folder = Bound Folder(files: @[a, b])
     var once = folder
     once.reify
-    check not once.isPure
+    check not once.isReified
     check once[1] == Bound a
     var deep = folder
     deep.reify(deep = true)
-    check deep.isPure
+    check deep.isReified
     check deep == folder.reified
 
   test "a value prints as what it stands for, all the way down":
@@ -65,7 +65,7 @@ suite "live values":
   test "a value is written once it is reified, and reads back the same":
     let folder = Bound Folder(files: @[a, b])
     var refused: string
-    expect BasslineError:
+    expect AssertionDefect:
       folder.write(refused)
     var bytes: string
     folder.reified.write(bytes)

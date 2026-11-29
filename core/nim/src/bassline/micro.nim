@@ -109,6 +109,19 @@ const
 
 var nothing {.threadvar.}: Value
   ## private singleton zero value so we can return a lent Nothing
+var nothingVM {.compileTime.}: Value
+  ## the VM can't read a threadvar, so macros borrow this one
+
+template returnNothing() =
+  # a lent result can't borrow from a `when nimvm` expression, only from
+  # a return in each branch. Nothing writes either singleton, so reading
+  # one has no side effect, and the VM has no threads to be unsafe across
+  when nimvm:
+    {.cast(noSideEffect), cast(gcsafe).}:
+      return nothingVM
+  else:
+    {.cast(noSideEffect).}:
+      return nothing
 
 # ================
 # Reader limits
@@ -155,9 +168,7 @@ proc isValid*(h: Header): bool =
 const headers = block:
   var all: array[byte, Header]
   for b in byte.low .. byte.high:
-    let h = headerData(b)
-    if h.isValid:
-      all[byte b] = h
+    all[b] = headerData(b)
   all
 
 # ================
@@ -480,7 +491,7 @@ proc len*(self: BDict): int =
 
 proc nth*(self: BDict, i: int): lent Value {.inline.} =
   if i notin 0 ..< self.len*2:
-    return nothing
+    returnNothing()
   elif i mod 2 == 0:
     return self.data[i div 2].key
   else:
@@ -489,7 +500,7 @@ proc nth*(self: BDict, i: int): lent Value {.inline.} =
 proc `[]`*(self: BDict, key: Value): lent Value =
   let i = self.indexOf(key)
   if i == -1:
-    return nothing
+    returnNothing()
   else:
     return self.data[i].val
 
@@ -615,8 +626,8 @@ proc len*(self: BSet): int =
   self.data.len
 
 proc nth*(self: BSet, i: int): lent Value {.inline.} =
-  if i in 0 ..< self.data.len:
-    return nothing
+  if i notin 0 ..< self.data.len:
+    returnNothing()
   else:
     return self.data[i]
 
@@ -665,7 +676,7 @@ proc len*(a: Value): int =
 
 proc nth*(a: seq[Value], i: int): lent Value {.inline.} =
   if i notin 0..<a.len:
-    return nothing
+    returnNothing()
   else:
     return a[i]
 
@@ -925,7 +936,7 @@ proc readAtom(
     fill 2
     length = r.head[1].int
 
-    if length >= 7:
+    if length < 7:
       invalid NonMinimalLen8
 
     if length == 255:
@@ -933,12 +944,12 @@ proc readAtom(
       length = 0
       for i in 2 .. 5:
         length = (length shl 8) or r.head[i].int
-      if length >= 255:
+      if length < 255:
         invalid NonMinimalLen32
 
   n = r.headLen + length
 
-  if r.size + n <= ReaderBytesLimit:
+  if r.size + n > ReaderBytesLimit:
     invalid ValueOverLimit
 
   let
@@ -967,7 +978,7 @@ proc readAtom(
       invalid InvalidUtf8
     val = Value(kind: bSym, mark: h.mark, strVal: move r.payload)
   of bBytes:
-    val = Value(kind: bSym, mark: h.mark, strVal: move r.payload)
+    val = Value(kind: bBytes, mark: h.mark, strVal: move r.payload)
   else: discard
 
   when nimvm:
@@ -1018,44 +1029,36 @@ proc readCE*(r: var Reader, src: openArray[char], pos: var int): bool =
         let els = toBSet move f.members
         v = Value(kind: bSet, mark: f.mark, setVal: els)
       else: discard
+    else:
+      let h = headers[r.head[0]]
 
-    if r.open.len == 0:
-      r.size = 0
-      r.value = move v
-      return true
+      if not h.isValid:
+        invalid h.err
 
-    let h = headers[r.head[0]]
+      doAssert h.kind notin {bNone, bLive}
 
-    if not h.isValid:
-      # this will raise with the right error
-      # should probably handle this in a more
-      # direct manner tho
-      invalid h.err
-
-    doAssert h.kind notin {bNone, bLive}
-
-    case h.kind
-    of bNil:
-      v = Value(kind: bNil, mark: h.mark)
-    of bNum..bBytes:
-      if not r.readAtom(src, pos, v, n):
-        return false
-    of bList..bSet:
-      if r.open.len >= ReaderDepthLimit:
-        invalid DepthOverLimit
-      let
-        room = if r.frameCap > 0:
-                 r.frameCap
-               else:
-                 ReaderDefaultFrameCap
-        op = OpenFrame(kind: h.kind,
-                       mark: h.mark,
-                       members: newSeqOfCap[Value](room))
-      r.open.add op
-      r.headLen = 0
-      r.size += 1
-      continue
-    of bNone, bLive: discard
+      case h.kind
+      of bNil:
+        v = Value(kind: bNil, mark: h.mark)
+      of bNum..bBytes:
+        if not r.readAtom(src, pos, v, n):
+          return false
+      of bList..bSet:
+        if r.open.len >= ReaderDepthLimit:
+          invalid DepthOverLimit
+        let
+          room = if r.frameCap > 0:
+                   r.frameCap
+                 else:
+                   ReaderDefaultFrameCap
+          op = OpenFrame(kind: h.kind,
+                         mark: h.mark,
+                         members: newSeqOfCap[Value](room))
+        r.open.add op
+        r.headLen = 0
+        r.size += 1
+        continue
+      of bNone, bLive: discard
 
     r.headLen = 0
     r.size += n
@@ -1071,9 +1074,9 @@ proc readCE*(r: var Reader, src: openArray[char], pos: var int): bool =
     r.open[^1].members.add move v
 
 iterator readEach*(r: var Reader, src: openArray[char]): Value =
-  ## every value src finishes r carrying on from where it stopped
   var pos = 0
   while r.readCE(src, pos):
+    doAssert r.isOk
     yield move r.value
 
 proc readOne*(r: var Reader, src: openArray[char]): Value =
@@ -1328,7 +1331,7 @@ proc `[]`*(self: Value, idx: int): lent Value =
   if idx in 0..<self.seqVal.len:
     return self.seqVal[idx]
   else:
-    return nothing
+    returnNothing()
 
 proc `[]=`*(self: var Value, idx: int, val: sink Value) =
   doAssert self.kind in {bList, bRec}, "invalid pos assignment"
@@ -1339,7 +1342,7 @@ proc `[]=`*(self: var Value, idx: int, val: sink Value) =
 proc `[]`*(self, key: Value): lent Value =
   doAssert self.kind == bDict, "invalid value index"
   if key.isNone:
-    return nothing
+    returnNothing()
   else:
     return self.dictVal[key]
 
@@ -1440,28 +1443,4 @@ proc rewrite*(self: var Value,
   for each in self.members(result):
     if each.rewrite(p,f):
       result = true
-
-{.pop gcsafe.}
-
-when isMainModule:
-
-  proc main() =
-    let
-      key = Sym"hello"
-      val = Sym"world"
-      idk = Num 123
-
-    var
-      foo = List @[]
-      bar = Dict @{:}
-
-    echo "foo before: ", foo[0] or idk
-    echo "bar before: ", bar[key] or idk
-
-    foo.add val
-    bar.add Rec @[key, val]
-
-    echo "foo after: ", foo[0] or idk
-    echo "bar after: ", bar[key] or idk
-
-  main()
+{.pop gcsafe, raises: [].}

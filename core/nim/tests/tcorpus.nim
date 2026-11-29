@@ -5,7 +5,8 @@ const Corpus = currentSourcePath().parentDir.parentDir.parentDir.parentDir / "co
 
 var reader = initReader()
 let cases = reader.readAll(readFile(Corpus / "corpus.blb"))
-doAssert not reader.starved
+
+doAssert reader.isOk and not reader.isStarved
 
 func payload(n: Value): string =
   n.strVal
@@ -19,12 +20,10 @@ type Landed = object
 
 proc land(bytes: string): Landed =
   var r = initReader()
-  try:
-    for v in r.readEach(bytes):
-      result.values.add v
-  except BasslineError:
-    result.refused = true
-  result.starved = r.starved
+  for v in r.readEach(bytes):
+    result.values.add v
+  result.refused = not r.isOk
+  result.starved = r.isStarved
 
 proc reads(text: string): bool =
   try:

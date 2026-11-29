@@ -2,8 +2,6 @@ from std/sequtils import keepItIf
 import std/deques
 import ./[micro, micro_macros]
 
-refuseWith BasslineError
-
 type
   Contribution* {.pure.} = enum
     Ignored, Staged, Kept
@@ -32,14 +30,12 @@ proc len*(self: Draft): int =
   if self.source.isNil: 0 else: self.source.kept.len
 
 proc `[]`*(self: Draft, i: int): lent Value =
-  guard i in 0..<self.len, "index out of bounds"
   for s in self.swaps:
     if s.idx == i:
       return s.val
   return self.source.kept[i]
 
 proc `[]=`*(self: var Draft, i: int, val: sink Value) =
-  guard i in 0..<self.len, "index out of bounds"
   for s in self.swaps.mitems:
     if s.idx == i:
       s.val = val
@@ -200,8 +196,7 @@ proc add*(self: Track, n: sink Value): Contribution {.discardable.} =
 proc revise*(self: Track, cb: ReviseProc) =
   ## The callback edits a draft over the committed slots. If it raises, its
   ## edits not applied and the staged adds are discarded.
-  guard not cb.isNil, "cb cannot be nil"
-  guard not self.writing, "cannot revise during another write"
+  doAssert not self.writing, "cannot revise during another write"
   var
     err: ref CatchableError
     changed = false

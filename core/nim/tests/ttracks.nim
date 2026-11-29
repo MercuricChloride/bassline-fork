@@ -68,16 +68,16 @@ suite "track writes":
       check seen == @[bl"first", bl"second", bl"third"]
       check revisions == ord(changed)
 
-  test "a refused draft keeps the committed slots and discards staged adds":
+  test "a draft that raises keeps the committed slots and discards staged adds":
     let t = Track()
     t.add bl"original"
-    expect BasslineError:
+    expect ValueError:
       t.reviseIt:
         it[0] = bl"edited"
         check it[0] == bl"edited"
         check t[0] == bl"original"
         check t.add(bl"discarded") == Contribution.Staged
-        it.delete(it.len)
+        raise newException(ValueError, "refused")
     check t[0] == bl"original"
     check t.add(bl"next") == Contribution.Kept
     check t.len == 2

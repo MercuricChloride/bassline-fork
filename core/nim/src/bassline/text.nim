@@ -2,8 +2,6 @@ import std/[sequtils, strutils, sugar]
 import petit_parser
 import ./micro
 
-refuseWith BasslineError
-
 type TextParser[T] = Parser[string, T]
 
 const Delims* = " \t\n\r[]{}():'\";!"
@@ -201,7 +199,7 @@ proc writeText(n: Value, dst: var string) =
       dst.add("!")
   case n.kind
   of bNone:
-    refuse "cannot write a none value"
+    raiseAssert "cannot write a none value"
   of bNil:
     dst.add("nil")
     writeMark()
@@ -249,10 +247,10 @@ proc writeText(n: Value, dst: var string) =
       dst.add(':')
     dst.add(n.kind.closeChar)
   of bLive:
-    refuse "cannot write a live value"
+    raiseAssert "cannot write a live value"
 
 proc toBlText*(self: Value): string =
-  if self.isPure:
+  if self.isReified:
     self.writeText(result)
   else:
     var own = self

@@ -1,7 +1,5 @@
 import bassline
 
-refuseWith BasslineError
-
 type
   Bindings* = ref object of Live
     bindings: seq[Binding]
@@ -15,7 +13,7 @@ method reified*(self: Binding): Value =
 proc maybeBind*(self: Binding, val: sink Value) =
   if self.key != val: return
   if self.bound:
-    guard self.val == val, "binding mismatch"
+    doAssert self.val == val, "binding mismatch"
   else:
     self.val = val
     self.bound = true
