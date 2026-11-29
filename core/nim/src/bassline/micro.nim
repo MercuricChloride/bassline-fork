@@ -129,7 +129,7 @@ type
     mark: bool
     err: CeError
 
-func headerData(b: byte): Header {.inline.} =
+proc headerData(b: byte): Header {.inline.} =
   template invalid(e) =
     return Header(err: e)
 
@@ -149,7 +149,7 @@ func headerData(b: byte): Header {.inline.} =
 
   Header(kind: kind, mark: mark, len3: len3)
 
-func isValid*(h: Header): bool =
+proc isValid*(h: Header): bool =
   h.err == Ok
 
 const headers = block:
@@ -167,13 +167,13 @@ const headers = block:
 template asBytes*(a: string): openArray[byte] =
   a.toOpenArrayByte(0, a.high)
 
-func toString*(bytes: openArray[byte]): string =
+proc toString*(bytes: openArray[byte]): string =
   ## copies `bytes` into a string
   if bytes.len > 0:
     copyMem(beginStore(result, bytes.len), addr bytes[0], bytes.len)
     endStore(result)
 
-func cmpBytes*(a, b: openArray[byte]): int =
+proc cmpBytes*(a, b: openArray[byte]): int =
   let n = min(a.len, b.len)
   when defined(js):
     for i in 0 ..< n:
@@ -188,7 +188,7 @@ func cmpBytes*(a, b: openArray[byte]): int =
         if r != 0: return r
   a.len - b.len
 
-func cmpShortlex*(x, y: string): int =
+proc cmpShortlex*(x, y: string): int =
   result = cmp(x.len, y.len)
   if result != 0: return
   result = cmpBytes(x.asBytes, y.asBytes)
@@ -197,7 +197,7 @@ func cmpShortlex*(x, y: string): int =
 # Atom laws
 # ================
 
-func isValidInt*(str: string): bool =
+proc isValidInt*(str: string): bool =
   if str.len == 0:
     return false
   let start = if str[0] == '-': 1 else: 0
@@ -244,7 +244,7 @@ const
     12,36,12,12,12,12,12,12,12,12,12,12
   ]
 
-func isValidUtf8*(bytes: openArray[byte]): bool =
+proc isValidUtf8*(bytes: openArray[byte]): bool =
   ## ASCII runs are skipped a word at a time, jumping straight to the
   ## first high byte; the DFA only ever touches non-ASCII sequences.
   ## The word is loaded little-endian on every host, so the first byte
@@ -277,7 +277,7 @@ func isValidUtf8*(bytes: openArray[byte]): bool =
     inc i
   state == UTF8_ACCEPT
 
-func isValidUtf8*(str: string): bool =
+proc isValidUtf8*(str: string): bool =
   str.asBytes.isValidUtf8
 
 # ================
@@ -286,7 +286,7 @@ func isValidUtf8*(str: string): bool =
 
 proc cmp*(a, b: Value): int
 proc `==`*(a, b: Value): bool
-func hash*(self: Value): Hash
+proc hash*(self: Value): Hash
 
 proc inDictOrder*(ravel: openArray[Value]): bool =
   ## checks whether `ravel` is a sequence alternating KVKV where each
@@ -313,19 +313,19 @@ proc inSetOrder*(members: openArray[Value]): bool =
 # Numbers
 # ================
 
-func initNum*(n: SomeInteger): BNum =
+proc initNum*(n: SomeInteger): BNum =
   when n is uint64 or n is uint:
     if n > uint64(high(int)):
       return Big(big: initBigInt(uint64(n)))
   Small(small: n.int)
 
-func initNum*(n: sink BigInt): BNum =
+proc initNum*(n: sink BigInt): BNum =
   # a number has one holding: Big only when it is past an int
   let fits = toInt[int](n)
   if fits.isSome: Small(small: fits.get)
   else: Big(big: n)
 
-func initNum*(s: string): BNum =
+proc initNum*(s: string): BNum =
   ## tries using parseBiggestInt(`s`) if that fails, it tries using to
   ## parse it as a BigInt.
   ##
@@ -338,46 +338,46 @@ func initNum*(s: string): BNum =
     except ValueError:
       raiseAssert "not a number"
 
-func isInt*(n: BNum): bool =
+proc isInt*(n: BNum): bool =
   case n
   of Small: true
   else: false
 
-func asInt*(n: BNum): int =
+proc asInt*(n: BNum): int =
   case n
   of Small(x): x
   else: raiseAssert "not an int"
 
-func asBig*(n: BNum): BigInt =
+proc asBig*(n: BNum): BigInt =
   case n
   of Big(x): x
   of Small(x): initBigInt(x)
 
-func `$`*(n: BNum): string =
+proc `$`*(n: BNum): string =
   case n
   of Big(x): $x
   of Small(x): $x
 
-func hash*(n: BNum): Hash =
+proc hash*(n: BNum): Hash =
   case n
   of Big(x): hash(x)
   of Small(x): hash(x)
 
-func magnitude*(x: int): uint64 =
+proc magnitude*(x: int): uint64 =
   ## |x| without the abs(int.low) overflow
   if x < 0:
     uint64(-(x + 1)) + 1
   else:
     uint64(x)
 
-func spellingLen(x: int): int =
+proc spellingLen(x: int): int =
   result = if x < 0: 2 else: 1
   var m = magnitude x
   while m >= 10:
     inc result
     m = m div 10
 
-func cmpInts*(x, y: int): int =
+proc cmpInts*(x, y: int): int =
   ## ascii shortlex over the decimal strings without making them strings
   result = cmp(spellingLen(x), spellingLen(y))
   if result != 0:
@@ -388,7 +388,7 @@ func cmpInts*(x, y: int): int =
     return if nx: -1 else: 1
   result = cmp(magnitude(x), magnitude(y))
 
-func cmpNums*(x, y: BNum): int =
+proc cmpNums*(x, y: BNum): int =
   if x.isInt and y.isInt:
     cmpInts(x.asInt, y.asInt)
   else:
@@ -421,10 +421,10 @@ proc allUnique*[T](self: openArray[T]): bool =
 # Assoc
 # ================
 
-func key*(self: Assoc): lent Value =
+proc key*(self: Assoc): lent Value =
   return self.key
 
-func val*(self: Assoc): lent Value =
+proc val*(self: Assoc): lent Value =
   return self.val
 
 proc cmp*(a, b: Assoc): int =
@@ -439,13 +439,13 @@ proc `<`*(a, b: Assoc): bool =
 proc initAssoc(key, val: sink Value): Assoc =
   Assoc(key: key, val: val)
 
-func isNone*(self: Value): bool =
+proc isNone*(self: Value): bool =
   self.kind == bNone
 
-func isLive*(self: Value): bool =
+proc isLive*(self: Value): bool =
   self.kind == bLive
 
-func contains*(kinds: set[Kind], val: Value): bool =
+proc contains*(kinds: set[Kind], val: Value): bool =
   val.kind in kinds
 
 template `or`*(a,b: Value): Value =
@@ -475,7 +475,7 @@ proc indexOf(self: BDict, key: Value): int =
 proc contains*(self: BDict, key: Value): bool =
   self.indexOf(key) != -1
 
-func len*(self: BDict): int =
+proc len*(self: BDict): int =
   self.data.len
 
 proc nth*(self: BDict, i: int): lent Value {.inline.} =
@@ -611,7 +611,7 @@ proc excl*(self: var BSet, item: Value) =
   if i != -1:
     self.data.delete(i)
 
-func len*(self: BSet): int =
+proc len*(self: BSet): int =
   self.data.len
 
 proc nth*(self: BSet, i: int): lent Value {.inline.} =
@@ -640,10 +640,10 @@ proc toBSet*(self: openArray[Value], sorted = false, unique = false): BSet =
 method reified*(self: Live): Value {.base, sideEffect, gcSafe.} =
   discard
 
-func mark*(self: Value): lent bool =
+proc mark*(self: Value): lent bool =
   self.mark
 
-func `mark=`*(self: var Value, m: bool) =
+proc `mark=`*(self: var Value, m: bool) =
   case self.kind
   of bNone, bLive: discard
   else:
@@ -653,7 +653,7 @@ func `mark=`*(self: var Value, m: bool) =
 # Members
 # ================
 
-func len*(a: Value): int =
+proc len*(a: Value): int =
   case a.kind
   of bList, bRec:
     a.seqVal.len
@@ -680,7 +680,7 @@ proc nth*(a: Value, i: int): lent Value {.inline.} =
   else:
     raiseAssert "not a frame"
 
-func cmp*(a, b: Live): int
+proc cmp*(a, b: Live): int
 
 proc normalize*(self: var Value) =
   case self.kind
@@ -726,7 +726,7 @@ iterator members*(v: var Value, changed: var bool): var Value =
 # Order & hash
 # ================
 
-func cmp*(a, b: Live): int =
+proc cmp*(a, b: Live): int =
   cmp(cast[int](a), cast[int](b))
 
 proc cmp*(a, b: Value): int =
@@ -759,10 +759,10 @@ proc `<`*(a, b: Value): bool =
 proc `<=`*(a, b: Value): bool =
   cmp(a, b) <= 0
 
-func hash*(self: Live): Hash =
+proc hash*(self: Live): Hash =
   hash cast[pointer](self)
 
-func hash*(self: Value): Hash =
+proc hash*(self: Value): Hash =
   template finish =
     return !$h
   if self.kind == bLive:
@@ -882,14 +882,14 @@ type
     err: CeError
     value*: Value
 
-func initReader*(cap = ReaderDepthLimit,
+proc initReader*(cap = ReaderDepthLimit,
                  frameCap = ReaderDefaultFrameCap): Reader =
   Reader(open: newSeqOfCap[OpenFrame](cap), frameCap: frameCap)
 
-func isOk*(r: Reader): bool =
+proc isOk*(r: Reader): bool =
   r.err == Ok
 
-func isStarved*(r: Reader): bool =
+proc isStarved*(r: Reader): bool =
   ## whether the bytes ran out inside a value rather than between two
   r.open.len > 0 or r.headLen > 0
 
@@ -1158,7 +1158,7 @@ proc write*(n: Value, enc: var Enc) =
 # Kind names
 # ================
 
-func `$`*(kind: Kind): string =
+proc `$`*(kind: Kind): string =
   case kind
   of bNone: "none"
   of bNil: "nil"
@@ -1172,7 +1172,7 @@ func `$`*(kind: Kind): string =
   of bSet: "set"
   of bLive: "live"
 
-func parseKind*(s: string): Kind =
+proc parseKind*(s: string): Kind =
   case s
   of "nil": bNil
   of "number": bNum
@@ -1196,7 +1196,7 @@ converter toNum*(n: sink BigInt): BNum =
   initNum(n)
 
 template compare(op, T) =
-  func op*(a, b: BNum): T =
+  proc op*(a, b: BNum): T =
     if a.isInt and b.isInt:
       op(a.asInt, b.asInt)
     else:
@@ -1207,19 +1207,19 @@ compare `<`, bool
 compare `<=`, bool
 compare `==`, bool
 
-func addFits(a, b: int): bool =
+proc addFits(a, b: int): bool =
   if b >= 0:
     a <= high(int) - b
   else:
     a >= low(int) - b
 
-func subFits(a, b: int): bool =
+proc subFits(a, b: int): bool =
   if b >= 0:
     a >= low(int) + b
   else:
     a <= high(int) + b
 
-func mulFits(a, b: int): bool =
+proc mulFits(a, b: int): bool =
   if a == 0 or b == 0:
     return true
   let most =
@@ -1229,27 +1229,30 @@ func mulFits(a, b: int): bool =
       magnitude(high(int))
   magnitude(a) <= most div magnitude(b)
 
-func divFits(a, b: int): bool =
+proc divFits(a, b: int): bool =
   b != 0 and (a != low(int) or b != -1)
 
-func truncated(a, b: BigInt): tuple[q, r: BigInt] =
+proc truncated(a, b: BigInt): tuple[q, r: BigInt] =
   ## divmod(a,b) with rounding toward zero to match
   ## div rounding semantics with nim ints.
   let zero = initBigInt(0)
   doAssert b != zero, "division by zero"
-  result = divmod(a, b)
+  # bigints forward-declares inc, dec and succ without raises, so division
+  # infers Exception, though it raises only DivByZeroDefect
+  {.cast(raises: []).}:
+    result = divmod(a, b)
   if result.r != zero and (a < zero) != (b < zero):
     result.q += initBigInt(1)
     result.r -= b
 
-func quot(a, b: BigInt): BigInt =
+proc quot(a, b: BigInt): BigInt =
   truncated(a, b).q
 
-func rem(a, b: BigInt): BigInt =
+proc rem(a, b: BigInt): BigInt =
   truncated(a, b).r
 
 template arith(op, fits, wideOp) =
-  func op*(a, b: BNum): BNum =
+  proc op*(a, b: BNum): BNum =
     if a.isInt and b.isInt and fits(a.asInt, b.asInt):
       initNum(op(a.asInt, b.asInt))
     else:
@@ -1261,17 +1264,20 @@ arith `*`, mulFits, `*`
 arith `div`, divFits, quot
 arith `mod`, divFits, rem
 
-func inc*(n: var BNum, by = 1) =
+proc inc*(n: var BNum, by = 1) =
   n = n + by
 
-func dec*(n: var BNum, by = 1) =
+proc dec*(n: var BNum, by = 1) =
   n = n - by
 
-func pow*(x: BNum, power: Natural): BNum =
+proc pow*(x: BNum, power: Natural): BNum =
   x.asBig.pow(power)
 
-func powmod*(x: BNum, power: int, modulus: Natural): BNum =
-  x.asBig.powmod(power.initBigInt, modulus.initBigInt)
+proc powmod*(x: BNum, power, modulus: Natural): BNum =
+  # bigints' ValueError comes from a negative exponent or modulus, which
+  # Natural rules out
+  {.cast(raises: []).}:
+    x.asBig.powmod(power.initBigInt, modulus.initBigInt)
 
 iterator `..`*(a, b: BNum): BNum =
   ## Counts from `a` up to `b` (inclusive).
@@ -1287,7 +1293,7 @@ iterator `..<`*(a, b: BNum): BNum =
     yield res
     inc res
 
-func abs*(n: sink BNum): BNum =
+proc abs*(n: sink BNum): BNum =
   case n
   of Big(x):
     initNum(x.abs)
@@ -1295,7 +1301,7 @@ func abs*(n: sink BNum): BNum =
     if x < 0: initNum(x.magnitude)
     else: n
 
-func strLen*(n: BNum): int =
+proc strLen*(n: BNum): int =
   ## how many characters $n would take up
   case n
   of Big(x):
@@ -1309,54 +1315,55 @@ func strLen*(n: BNum): int =
 # Value Sugar
 # ================
 
-func `!`*(self: sink Value): Value =
+proc `!`*(self: sink Value): Value =
   `mark=`(self, true)
   self
 
-func `~`*(self: sink Value): Value =
+proc `~`*(self: sink Value): Value =
   `mark=`(self, false)
   self
 
 proc `[]`*(self: Value, idx: int): lent Value =
-  guard self.kind in {bList, bRec}, "cannot index value"
+  doAssert self.kind in {bList, bRec}, "cannot index value"
   if idx in 0..<self.seqVal.len:
     return self.seqVal[idx]
   else:
     return nothing
 
-func `[]=`*(self: var Value, idx: int, val: sink Value) =
-  guard self.kind in {bList, bRec}, "invalid pos assignment"
-  guard idx < self.seqVal.len, "out of bounds"
-  guard not val.isNone, "cannot set a none value"
+proc `[]=`*(self: var Value, idx: int, val: sink Value) =
+  doAssert self.kind in {bList, bRec}, "invalid pos assignment"
+  doAssert idx < self.seqVal.len, "out of bounds"
+  doAssert not val.isNone, "cannot set a none value"
   self.seqVal[idx] = val
 
 proc `[]`*(self, key: Value): lent Value =
-  guard self.kind == bDict, "invalid value index"
+  doAssert self.kind == bDict, "invalid value index"
   if key.isNone:
     return nothing
   else:
     return self.dictVal[key]
 
-func `[]=`*(self: var Value, key, val: sink Value) =
-  guard self.kind == bDict, "invalid value assignment"
+proc `[]=`*(self: var Value, key, val: sink Value) =
+  doAssert self.kind == bDict, "invalid value assignment"
   if isNone key or val:
     return
   self.dictVal[key] = val
 
-func contains*(self, key: Value): bool =
+proc contains*(self, key: Value): bool =
   if isNone self or key:
     return false
+  doAssert self.kind in FrameKinds, "not a frame"
   case self.kind
   of bList, bRec:
-    key in self.seqVal
+    return key in self.seqVal
   of bDict:
-    self.dictVal.indexOf(key) != -1
+    return self.dictVal.indexOf(key) != -1
   of bSet:
-    key in self.setVal
-  else: refuse "not a frame"
+    return key in self.setVal
+  else: discard
 
-func incl*(self: var Value, val: sink Value) =
-  guard self.kind == bSet, "invalid incl"
+proc incl*(self: var Value, val: sink Value) =
+  doAssert self.kind == bSet, "invalid incl"
   self.setVal.incl val
 
 proc add*(self: var Value, val: sink Value) =
@@ -1372,38 +1379,38 @@ proc add*(self: var Value, val: sink Value) =
     self.setVal.incl val
   else: discard
 
-func Num*(n: SomeInteger, mark = false): Value =
+proc Num*(n: SomeInteger, mark = false): Value =
   Value(kind: bNum, mark: mark, numVal: initNum(n))
 
-func Num*(n: sink BigInt, mark = false): Value =
+proc Num*(n: sink BigInt, mark = false): Value =
   Value(kind: bNum, mark: mark, numVal: initNum(n))
 
-func Num*(s: sink string, mark = false): Value =
+proc Num*(s: sink string, mark = false): Value =
   atom(bNum, s, mark)
 
-func Text*(s: sink string, mark = false): Value =
+proc Text*(s: sink string, mark = false): Value =
   atom(bText, s, mark)
 
-func Sym*(s: sink string, mark = false): Value =
+proc Sym*(s: sink string, mark = false): Value =
   atom(bSym, s, mark)
 
-func Bytes*(s: sink string, mark = false): Value =
+proc Bytes*(s: sink string, mark = false): Value =
   atom(bBytes, s, mark)
 
-func List*(els: sink seq[Value], mark = false): Value =
+proc List*(els: sink seq[Value], mark = false): Value =
   frame(bList, els, mark)
 
-func Rec*(els: sink seq[Value], mark = false): Value =
+proc Rec*(els: sink seq[Value], mark = false): Value =
   frame(bRec, els, mark)
 
-func Dict*(els: sink seq[(Value, Value)], mark = false): Value =
+proc Dict*(els: sink seq[(Value, Value)], mark = false): Value =
   Value(kind: bDict, mark: mark, dictVal: els.toBDict)
 
-func Set*(els: sink seq[Value], mark = false): Value =
+proc Set*(els: sink seq[Value], mark = false): Value =
   Value(kind: bSet, mark: mark, setVal: els.toBSet)
 
-func Bound*(s: Live): Value =
-  guard not s.isNil, "s cannot be nil"
+proc Bound*(s: Live): Value =
+  doAssert not s.isNil, "s cannot be nil"
   Value(kind: bLive, liveVal: s)
 
 template None*: Value =
@@ -1425,8 +1432,8 @@ proc isKind*(self: Value, kind: Kind, marked = anyMark): bool =
   self.isKind({kind}, marked)
 
 proc rewrite*(self: var Value,
-              p: proc(n: Value): bool {.gcsafe.},
-              f: proc(n: var Value) {.gcsafe.}): bool {.discardable.} =
+              p: proc(n: Value): bool {.raises: [], gcsafe.},
+              f: proc(n: var Value) {.raises: [], gcsafe.}): bool {.discardable.} =
   if p(self):
     f(self)
     return true
