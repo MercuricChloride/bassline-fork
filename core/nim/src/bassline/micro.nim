@@ -9,7 +9,7 @@ to keep it as they had it to prevent casting / needless copying.
 
 This may change in the future, but for now this is how it's done.
 ]##
-{.push gcsafe.}
+{.push gcsafe, raises: [].}
 from std/bitops import countTrailingZeroBits
 from std/strutils import parseBiggestInt
 from std/algorithm import sort, lowerBound, upperBound, binarySearch, isSorted
@@ -19,40 +19,6 @@ export options, hashes
 
 when not defined(js):
   from std/endians import littleEndian64
-
-# ================
-# Limits & refusals
-# ================
-
-const
-  MaxDepth* {.intdefine.} = 64
-    ## The max frame depth a reader will handle for a single value
-    ## before refusing
-  MaxValueBytes* {.intdefine.} = 100 * 1024 * 1024
-    ## The max byte len a reader will handle for a single value before
-    ## refusing
-  MaxAtomPayload* = uint32.high
-    ## Max atom payload byte len as specified by the data model
-  DefaultFrameCap* {.intdefine.} = 3
-    ## Default size of seqs for frames 3 seems to be a good size
-  EndByte*: byte = 0xA0
-  MarkBit*: byte = 0x08
-
-type BasslineError* = object of CatchableError
-
-template refuseWith*(err) {.dirty.} =
-  ## gives a module its own `refuse` & `guard` templates
-  template refuse(msg: string) =
-    raise newException(err, msg)
-
-  template guard(cond: untyped, msg: string) {.used.} =
-    if not (cond): refuse(msg)
-
-refuseWith BasslineError
-
-# ================
-# Kinds & headers
-# ================
 
 type
   Kind* = enum
@@ -66,72 +32,143 @@ type
     bLive
     # similar to bNone, this isn't a valid kind in the data model
 
-  PartialValueKind* = enum
-    pvNil, pvAtom, pvOpenFrame, pvCloseFrame
+  Value* = object
+    mark: bool
+    case kind*: Kind
+    of bNone, bNil:
+      discard
+    of bNum:
+      numVal*: BNum
+    of bText, bSym, bBytes:
+      strVal*: string
+    of bList, bRec:
+      seqVal*: seq[Value]
+    of bDict:
+      dictVal*: BDict
+    of bSet:
+      setVal*: BSet
+    of bLive:
+      liveVal*: Live
+
+  Assoc = object
+    key, val: Value
+
+  Live* = ref object of RootObj
+
+  BDict* = object
+    data: seq[Assoc]
+
+  BSet* = object
+    data: seq[Value]
+
+  BNum* = object
+    case
+    of Small:
+      small: int
+    of Big:
+      big: BigInt
+
+  CeError* {.pure.} = enum
+    Ok
+    InvalidTag
+    NonZeroLenBits
+    NonMinimalLen8
+    NonMinimalLen32
+    InvalidUtf8
+    InvalidInt
+    RecordMissingHead
+    DictKeyNotAscending
+    DictKeyStranded
+    SetNotAscending
+    ValueOverLimit
+    DepthOverLimit
+    TopLevelEnd
+
+# ================
+# Kinds
+# ================
 
 const
-  DirtyKinds* = {bNone, bLive}
-  WireKinds* = {bNil .. bSet}
-  ## The set of kinds valid according to the data model
+  ValueKinds* = {bNil .. bSet}
+    ## Kinds in to the data model
+  SizedKinds* = {bNum .. bBytes}
+    ## Kinds that can have non zero len bits
   AtomKinds* = {bNil .. bBytes}
   FrameKinds* = {bList .. bSet}
-  SizedKinds* = {bNum .. bBytes}
-  ## The set of kinds that can have non zero len bits
 
-func headerData*(b: byte): tuple[kind: Kind, mark: bool, inlineLen: int] {.inline.} =
+# ================
+# Data model constants
+# ================
+
+const
+  MaxAtomPayload* = uint32.high
+    ## Max atom payload byte len as specified by the data model
+  EndByte*: byte = 0xA0
+  MarkBit*: byte = 0x08
+
+
+var nothing {.threadvar.}: Value
+  ## private singleton zero value so we can return a lent Nothing
+
+# ================
+# Reader limits
+# ================
+
+const
+  ReaderDepthLimit* {.intdefine.} = 64
+    ## The max frame depth a reader will handle for a single value
+  ReaderBytesLimit* {.intdefine.} = 100 * 1024 * 1024
+    ## The max byte len a reader will handle for a single value before
+  ReaderDefaultFrameCap* {.intdefine.} = 3
+    ## Default size of seqs for frames.
+
+type
+  Header = object
+    len3: int
+    kind: Kind
+    mark: bool
+    err: CeError
+
+func headerData(b: byte): Header {.inline.} =
+  template invalid(e) =
+    return Header(err: e)
+
+  let tag = int(b shr 4)
+
+  if tag notin 1..9:
+    invalid InvalidTag
+
   let
-    tag = int(b shr 4)
+    kind = Kind(tag)
     mark = (b and MarkBit) != 0
     len3 = int(b and 7)
-  guard tag in 1..9, ("invalid tag: " & $tag)
-  let kind = Kind(tag)
-  if kind notin SizedKinds:
-    guard len3 == 0, "lenbits should be zero for kind: " & $ kind
-  (kind, mark, len3)
 
-func partialKind*(b: byte): PartialValueKind {.inline.} =
-  if b == EndByte:
-    return pvCloseFrame
-  let h = headerData(b)
-  case h.kind
-  of bNum..bBytes:
-    pvAtom
-  of bNil:
-    guard h.inlineLen == 0, "nil lenBits must be 0"
-    pvNil
-  of bList..bSet:
-    guard h.inlineLen == 0, "frame lenBits must be 0"
-    pvOpenFrame
-  else: refuse "unreachable"
+  if kind notin SizedKinds and
+    len3 != 0:
+    invalid NonZeroLenBits
 
-type Header = object
-  valid: bool
-  partial: PartialValueKind
-  kind: Kind
-  mark: bool
-  inlineLen: int
+  Header(kind: kind, mark: mark, len3: len3)
+
+func isValid*(h: Header): bool =
+  h.err == Ok
 
 const headers = block:
   var all: array[byte, Header]
-  for b in 0 .. 255:
-    try:
-      var h = Header(valid: true, partial: partialKind(byte b))
-      if h.partial != pvCloseFrame:
-        (h.kind, h.mark, h.inlineLen) = headerData(byte b)
+  for b in byte.low .. byte.high:
+    let h = headerData(b)
+    if h.isValid:
       all[byte b] = h
-    except BasslineError:
-      discard
   all
 
 # ================
 # Bytes
 # ================
 
-template toBytes*(a: string): openArray[byte] =
+template asBytes*(a: string): openArray[byte] =
   a.toOpenArrayByte(0, a.high)
 
 func toString*(bytes: openArray[byte]): string =
-  ## bytes as the string bassline holds a payload in
+  ## copies `bytes` into a string
   if bytes.len > 0:
     copyMem(beginStore(result, bytes.len), addr bytes[0], bytes.len)
     endStore(result)
@@ -154,7 +191,7 @@ func cmpBytes*(a, b: openArray[byte]): int =
 func cmpShortlex*(x, y: string): int =
   result = cmp(x.len, y.len)
   if result != 0: return
-  result = cmpBytes(x.toBytes, y.toBytes)
+  result = cmpBytes(x.asBytes, y.asBytes)
 
 # ================
 # Atom laws
@@ -241,19 +278,40 @@ func isValidUtf8*(bytes: openArray[byte]): bool =
   state == UTF8_ACCEPT
 
 func isValidUtf8*(str: string): bool =
-  str.toBytes.isValidUtf8
+  str.asBytes.isValidUtf8
+
+# ================
+# Frame Laws
+# ================
+
+proc cmp*(a, b: Value): int
+proc `==`*(a, b: Value): bool
+func hash*(self: Value): Hash
+
+proc inDictOrder*(ravel: openArray[Value]): bool =
+  ## checks whether `ravel` is a sequence alternating KVKV where each
+  ## key is strictly ascending with no duplicates as the data model
+  ## describes a well formed dictionary to be
+  if ravel.len mod 2 != 0:
+    return false
+  if ravel.len > 2:
+    for i in countup(2, ravel.high, 2):
+      if cmp(ravel[i-2], ravel[i]) >= 0:
+        return false
+  true
+
+proc inSetOrder*(members: openArray[Value]): bool =
+  ## checks whether `members` is strictly ascending with no duplicates
+  ## as the data model describes a well formed set to be
+  if members.len > 1:
+    for i in 1..<members.len:
+      if cmp(members[i-1], members[i]) >= 0:
+        return false
+  true
 
 # ================
 # Numbers
 # ================
-
-type
-  BNum* = object
-    case
-    of Small:
-      small: int
-    of Big:
-      big: BigInt
 
 func initNum*(n: SomeInteger): BNum =
   when n is uint64 or n is uint:
@@ -268,28 +326,27 @@ func initNum*(n: sink BigInt): BNum =
   else: Big(big: n)
 
 func initNum*(s: string): BNum =
-  ## s is a canonical spelling; past int64 it is held as it is spelled
-  guard isValidInt(s), "not a canonical number: " & s
+  ## tries using parseBiggestInt(`s`) if that fails, it tries using to
+  ## parse it as a BigInt.
+  ##
+  ## if that fails raises an AssertionDefect
   try:
     Small(small: parseBiggestInt(s))
   except ValueError:
     try:
       Big(big: initBigInt(s, 10))
     except ValueError:
-      refuse("not a number: " & s)
+      raiseAssert "not a number"
 
 func isInt*(n: BNum): bool =
   case n
   of Small: true
   else: false
 
-func isBig*(n: BNum): bool =
-  not n.isInt
-
 func asInt*(n: BNum): int =
   case n
   of Small(x): x
-  else: refuse "num is wide, not an int"
+  else: raiseAssert "not an int"
 
 func asBig*(n: BNum): BigInt =
   case n
@@ -360,68 +417,6 @@ proc allUnique*[T](self: openArray[T]): bool =
       return false
   true
 
-type
-  Live* = ref object of RootObj
-
-  Value* = object
-    mark: bool
-    case kind*: Kind
-    of bNone, bNil:
-      discard
-    of bNum:
-      numVal*: BNum
-    of bText, bSym, bBytes:
-      strVal*: string
-    of bList, bRec:
-      seqVal*: seq[Value]
-    of bDict:
-      dictVal*: BDict
-    of bSet:
-      setVal*: BSet
-    of bLive:
-      liveVal*: Live
-
-  Assoc = object
-    key, val: Value
-
-  BDict* = object
-    data: seq[Assoc]
-
-  BSet* = object
-    data: seq[Value]
-
-func cmp*(a, b: Value): int {.raises: [BasslineError].}
-func `==`*(a, b: Value): bool {.raises: [BasslineError].}
-func hash*(self: Value): Hash {.raises: [].}
-
-# private singleton zero value so we can return a lent Nothing
-var nothing {.threadvar.}: Value
-
-# ================
-# Frame Laws
-# ================
-
-proc inDictOrder*(ravel: openArray[Value]): bool =
-  ## checks whether `ravel` is a sequence alternating KVKV where each
-  ## key is strictly ascending with no duplicates as the data model
-  ## describes a well formed dictionary to be
-  if ravel.len mod 2 != 0:
-    return false
-  if ravel.len > 2:
-    for i in countup(2, ravel.high, 2):
-      if cmp(ravel[i-2], ravel[i]) >= 0:
-        return false
-  true
-
-proc inSetOrder*(members: openArray[Value]): bool =
-  ## checks whether `members` is strictly ascending with no duplicates
-  ## as the data model describes a well formed set to be
-  if members.len > 1:
-    for i in 1..<members.len:
-      if cmp(members[i-1], members[i]) >= 0:
-        return false
-  true
-
 # ================
 # Assoc
 # ================
@@ -444,28 +439,19 @@ proc `<`*(a, b: Assoc): bool =
 proc initAssoc(key, val: sink Value): Assoc =
   Assoc(key: key, val: val)
 
-func isBound*(self: Value): bool =
-  self.kind == bLive
-
 func isNone*(self: Value): bool =
   self.kind == bNone
 
-func isSome*(self: Value): bool =
-  self.kind != bNone
+func isLive*(self: Value): bool =
+  self.kind == bLive
 
-func isPlain*(self: Value): bool =
-  self.kind in WireKinds
-
-func isAtom*(self: Value): bool =
-  self.kind in AtomKinds
-
-func isFrame*(self: Value): bool =
-  self.kind in FrameKinds
+func contains*(kinds: set[Kind], val: Value): bool =
+  val.kind in kinds
 
 template `or`*(a,b: Value): Value =
   block:
     let lhs = a
-    if lhs.isSome:
+    if not lhs.isNone:
       lhs
     else:
       b
@@ -473,7 +459,7 @@ template `or`*(a,b: Value): Value =
 template `and`*(a,b: Value): Value =
   block:
     let lhs = a
-    if lhs.isSome:
+    if not lhs.isNone:
       b
     else:
       lhs
@@ -489,12 +475,13 @@ proc indexOf(self: BDict, key: Value): int =
 proc contains*(self: BDict, key: Value): bool =
   self.indexOf(key) != -1
 
-proc len*(self: BDict): int =
+func len*(self: BDict): int =
   self.data.len
 
 proc nth*(self: BDict, i: int): lent Value {.inline.} =
-  guard i in 0 ..< self.len*2, "invalid index"
-  if i mod 2 == 0:
+  if i notin 0 ..< self.len*2:
+    return nothing
+  elif i mod 2 == 0:
     return self.data[i div 2].key
   else:
     return self.data[i div 2].val
@@ -536,8 +523,9 @@ iterator pairs*(self: BDict): (lent Value, lent Value) =
 iterator mpairs*(self: var BDict): (lent Value, var Value) =
   for i in 0 ..< self.data.len:
     yield (self.data[i].key, self.data[i].val)
-    guard self.data[i].val.isSome:
-      "cannot set a dict val to none while iterating with mpairs"
+    doAssert(
+      not isNone self.data[i].val,
+      "cannot set a dict val to none while iterating with mpairs")
 
 proc hash*(self: BDict): Hash =
   for k, v in self:
@@ -576,7 +564,7 @@ proc toBDict*(
 proc fromRavel*(
     self: sink seq[Value], sorted = false, unique = false
 ): BDict =
-  guard self.len mod 2 == 0, "stranded key"
+  doAssert self.len mod 2 == 0, "stranded key"
   var data = newSeqOfCap[(Value, Value)](self.len div 2)
   for i in countup(1, self.high, 2):
     data.add (move self[i - 1], move self[i])
@@ -626,9 +614,11 @@ proc excl*(self: var BSet, item: Value) =
 func len*(self: BSet): int =
   self.data.len
 
-func nth*(self: BSet, i: int): lent Value {.inline.} =
-  guard i in 0 ..< self.data.len, "invalid index"
-  return self.data[i]
+proc nth*(self: BSet, i: int): lent Value {.inline.} =
+  if i in 0 ..< self.data.len:
+    return nothing
+  else:
+    return self.data[i]
 
 proc take*(self: sink BSet): seq[Value] =
   self.data
@@ -647,8 +637,8 @@ proc toBSet*(self: openArray[Value], sorted = false, unique = false): BSet =
 # Values
 # ================
 
-method reified*(self: Live): Value {.base, sideEffect, raises: [BasslineError], gcsafe.} =
-  refuse "reified must be implemented!"
+method reified*(self: Live): Value {.base, sideEffect, gcSafe.} =
+  discard
 
 func mark*(self: Value): lent bool =
   self.mark
@@ -673,11 +663,13 @@ func len*(a: Value): int =
     a.setVal.len
   else: 0
 
-func nth*(a: seq[Value], i: int): lent Value {.inline.} =
-  guard i in 0..<a.len, "invalid index"
-  return a[i]
+proc nth*(a: seq[Value], i: int): lent Value {.inline.} =
+  if i notin 0..<a.len:
+    return nothing
+  else:
+    return a[i]
 
-func nth*(a: Value, i: int): lent Value {.inline.} =
+proc nth*(a: Value, i: int): lent Value {.inline.} =
   case a.kind
   of bList, bRec:
     return a.seqVal.nth(i)
@@ -685,22 +677,23 @@ func nth*(a: Value, i: int): lent Value {.inline.} =
     return a.dictVal.nth(i)
   of bSet:
     return a.setVal.nth(i)
-  else: refuse("not a frame")
+  else:
+    raiseAssert "not a frame"
 
 func cmp*(a, b: Live): int
 
-func normalize*(self: var Value) =
+proc normalize*(self: var Value) =
   case self.kind
   of bDict:
     self.dictVal.data.sort(cmp)
-    guard self.dictVal.data.allUnique, "dict normalized with duplicate keys"
+    doAssert self.dictVal.data.allUnique, "dict normalized with duplicate keys"
   of bSet:
     self.setVal.data.sort(cmp)
-    guard self.setVal.data.allUnique, "set normalized with duplicate elements"
+    doAssert self.setVal.data.allUnique, "set normalized with duplicate elements"
   else: discard
 
 iterator items*(a: Value): lent Value =
-  if a.isFrame:
+  if a in FrameKinds:
     for i in 0..<a.len:
       yield a.nth(i)
 
@@ -710,15 +703,10 @@ iterator members*(a: Value): lent Value =
 
 iterator members*(v: var Value, changed: var bool): var Value =
   template normalized(body) =
-    var refused: bool
-    try:
-      body
-    except BasslineError:
-      refused = true
-      raise
-    finally:
-      if changed and not refused:
-        v.normalize
+    defer:
+      if changed: v.normalize
+    body
+
   case v.kind
   of bList, bRec:
     for each in v.seqVal.mitems:
@@ -741,7 +729,7 @@ iterator members*(v: var Value, changed: var bool): var Value =
 func cmp*(a, b: Live): int =
   cmp(cast[int](a), cast[int](b))
 
-func cmp*(a, b: Value): int =
+proc cmp*(a, b: Value): int =
   template `??`(x,y) =
     let r = cmp(x,y)
     if r != 0: return r
@@ -762,13 +750,13 @@ func cmp*(a, b: Value): int =
   of bLive:
     cmp(a.liveVal, b.liveVal)
 
-func `==`*(a, b: Value): bool =
+proc `==`*(a, b: Value): bool =
   cmp(a, b) == 0
 
-func `<`*(a, b: Value): bool =
+proc `<`*(a, b: Value): bool =
   cmp(a, b) < 0
 
-func `<=`*(a, b: Value): bool =
+proc `<=`*(a, b: Value): bool =
   cmp(a, b) <= 0
 
 func hash*(self: Live): Hash =
@@ -810,44 +798,50 @@ template null*: Value =
 template null*(m: bool): Value =
   Value(kind: bNil, mark: m)
 
-func atom*(kind: Kind, payload: sink string, mark = false): Value {.inline.} =
+## TODO: Refactor into "friendly" runtime constructors & checked ce
+## constructors that enforce constraints
+
+proc atom*(kind: Kind, payload: sink string, mark = false): Value {.inline.} =
+  doAssert kind in SizedKinds, "not an atom"
   case kind
   of bNum:
-    Value(kind: bNum, mark: mark, numVal: initNum(payload))
+    return Value(kind: bNum, mark: mark, numVal: initNum(payload))
   of bText, bSym:
-    guard isValidUtf8(payload), "invalid utf8 bytes"
-    Value(kind: kind, mark: mark, strVal: payload)
+    doAssert isValidUtf8(payload), "invalid utf8 bytes"
+    return Value(kind: kind, mark: mark, strVal: payload)
   of bBytes:
-    Value(kind: bBytes, mark: mark, strVal: payload)
-  else:
-    refuse "not an atom"
+    return Value(kind: bBytes, mark: mark, strVal: payload)
+  else: discard
 
-func frame*(kind: Kind, members: sink seq[Value], mark = false): Value =
+proc frame*(kind: Kind, members: sink seq[Value], mark = false): Value =
+  doAssert kind in FrameKinds, "not a frame"
+
   case kind
-  of bList, bRec:
-    guard kind == bList or members.len > 0, "record must have a head"
-    Value(kind: kind, mark: mark, seqVal: members)
+  of bList:
+    return Value(kind: kind, mark: mark, seqVal: members)
+  of bRec:
+    doAssert members.len > 0, "record must have a head"
+    return Value(kind: kind, mark: mark, seqVal: members)
   of bDict:
-    guard members.len mod 2 == 0, "dict cannot have stranded keys"
-    guard members.inDictOrder, "dict keys must be strictly ascending"
+    doAssert members.len mod 2 == 0, "dict cannot have stranded keys"
+    doAssert members.inDictOrder, "dict keys must be strictly ascending"
     let dict = fromRavel(members, sorted = true, unique = true)
-    Value(kind: bDict, mark: mark, dictVal: dict)
+    return Value(kind: bDict, mark: mark, dictVal: dict)
   of bSet:
-    guard members.inSetOrder, "set elements must be strictly ascending"
+    doAssert members.inSetOrder, "set elements must be strictly ascending"
     let els = toBSet(members, sorted = true, unique = true)
-    Value(kind: bSet, mark: mark, setVal: els)
-  else:
-    refuse "not a frame"
+    return Value(kind: bSet, mark: mark, setVal: els)
+  else: discard
 
 # ================
 # Reification
 # ================
 
-func isPure*(self: Value): bool =
-  if self.kind in DirtyKinds:
+proc isReified*(self: Value): bool =
+  if self in {bNone, bLive}:
     return false
   for each in self:
-    if not each.isPure:
+    if not each.isReified:
       return false
   true
 
@@ -884,14 +878,18 @@ type
     head: array[6, byte]
     headLen: int
     payload: string
-    size: int
-    frameCap: int
+    size, frameCap: int
+    err: CeError
     value*: Value
 
-func initReader*(cap = MaxDepth, frameCap = DefaultFrameCap): Reader =
+func initReader*(cap = ReaderDepthLimit,
+                 frameCap = ReaderDefaultFrameCap): Reader =
   Reader(open: newSeqOfCap[OpenFrame](cap), frameCap: frameCap)
 
-func starved*(r: Reader): bool =
+func isOk*(r: Reader): bool =
+  r.err == Ok
+
+func isStarved*(r: Reader): bool =
   ## whether the bytes ran out inside a value rather than between two
   r.open.len > 0 or r.headLen > 0
 
@@ -916,76 +914,160 @@ proc readAtom(
       inc pos
     if r.headLen < upTo:
       return false
+
+  template invalid(e) =
+    r.err = e
+    return false
+
   let h = headers[r.head[0]]
-  var length = h.inlineLen
+  var length = h.len3
   if length == 7:
     fill 2
     length = r.head[1].int
-    guard length >= 7, "non minimal medium length"
+
+    if length >= 7:
+      invalid NonMinimalLen8
+
     if length == 255:
       fill 6
       length = 0
       for i in 2 .. 5:
         length = (length shl 8) or r.head[i].int
-      guard length >= 255, "non minimal large length"
+      if length >= 255:
+        invalid NonMinimalLen32
+
   n = r.headLen + length
-  guard r.size + n <= MaxValueBytes, "value larger than MaxValueBytes"
+
+  if r.size + n <= ReaderBytesLimit:
+    invalid ValueOverLimit
+
   let
     have = r.payload.len
     got = min(length - have, src.len - pos)
+
   r.payload.take(src, pos, got)
   pos += got
+
   if have + got < length:
     return false
-  val = atom(h.kind, move r.payload, h.mark)
+
+  doAssert h.kind in SizedKinds
+
+  case h.kind
+  of bNum:
+    if not isValidInt(r.payload):
+      invalid InvalidInt
+    val = Value(kind: bNum, mark: h.mark, numVal: initNum(move r.payload))
+  of bText:
+    if not isValidUtf8(r.payload):
+      invalid InvalidUtf8
+    val = Value(kind: bText, mark: h.mark, strVal: move r.payload)
+  of bSym:
+    if not isValidUtf8(r.payload):
+      invalid InvalidUtf8
+    val = Value(kind: bSym, mark: h.mark, strVal: move r.payload)
+  of bBytes:
+    val = Value(kind: bSym, mark: h.mark, strVal: move r.payload)
+  else: discard
+
   when nimvm:
     # the VM's move copies, leaving the payload behind
     r.payload.setLen 0
   true
 
 proc readCE*(r: var Reader, src: openArray[char], pos: var int): bool =
-  while true:
+  template invalid(e) =
+    r.err = e
+    return false
+
+  while r.isOk:
+
     if r.headLen == 0:
       if pos >= src.len:
         return false
       r.head[0] = byte(src[pos])
       inc pos
       r.headLen = 1
+
     var
       v: Value
       n = 1
-    let h = headers[r.head[0]]
-    if not h.valid:
-      # this will raise with the right error
-      # should probably handle this in a more
-      # direct manner tho
-      discard partialKind(r.head[0])
-    case h.partial
-    of pvOpenFrame:
-      guard r.open.len < MaxDepth, "frames nested deeper than MaxDepth"
-      let room = if r.frameCap > 0: r.frameCap else: DefaultFrameCap
-      r.open.add OpenFrame(kind: h.kind,
-                           mark: h.mark,
-                           members: newSeqOfCap[Value](room))
-      r.headLen = 0
-      r.size += 1
-      continue
-    of pvCloseFrame:
-      guard r.open.len > 0, "end at top level"
+
+    if r.head[0] == EndByte:
+      if r.open.len == 0:
+        invalid TopLevelEnd
       var f = r.open.pop
-      v = frame(f.kind, move f.members, f.mark)
-    of pvNil:
-      v = null(h.mark)
-    of pvAtom:
-      if not r.readAtom(src, pos, v, n):
-        return false
-    r.headLen = 0
-    r.size += n
-    guard r.size <= MaxValueBytes, "value larger than MaxValueBytes"
+      doAssert f.kind in FrameKinds
+      case f.kind
+      of bList:
+        v = Value(kind: bList, mark: f.mark, seqVal: move f.members)
+      of bRec:
+        if f.members.len == 0:
+          invalid RecordMissingHead
+        v = Value(kind: bRec, mark: f.mark, seqVal: move f.members)
+      of bDict:
+        if f.members.len mod 2 != 0:
+          invalid DictKeyStranded
+        if not f.members.inDictOrder:
+          invalid DictKeyNotAscending
+        let els = fromRavel move f.members
+        v = Value(kind: bDict, mark: f.mark, dictVal: els)
+      of bSet:
+        if not f.members.inSetOrder:
+          invalid SetNotAscending
+        let els = toBSet move f.members
+        v = Value(kind: bSet, mark: f.mark, setVal: els)
+      else: discard
+
     if r.open.len == 0:
       r.size = 0
       r.value = move v
       return true
+
+    let h = headers[r.head[0]]
+
+    if not h.isValid:
+      # this will raise with the right error
+      # should probably handle this in a more
+      # direct manner tho
+      invalid h.err
+
+    doAssert h.kind notin {bNone, bLive}
+
+    case h.kind
+    of bNil:
+      v = Value(kind: bNil, mark: h.mark)
+    of bNum..bBytes:
+      if not r.readAtom(src, pos, v, n):
+        return false
+    of bList..bSet:
+      if r.open.len >= ReaderDepthLimit:
+        invalid DepthOverLimit
+      let
+        room = if r.frameCap > 0:
+                 r.frameCap
+               else:
+                 ReaderDefaultFrameCap
+        op = OpenFrame(kind: h.kind,
+                       mark: h.mark,
+                       members: newSeqOfCap[Value](room))
+      r.open.add op
+      r.headLen = 0
+      r.size += 1
+      continue
+    of bNone, bLive: discard
+
+    r.headLen = 0
+    r.size += n
+
+    if r.size >= ReaderBytesLimit:
+      invalid ValueOverLimit
+
+    if r.open.len == 0:
+      r.size = 0
+      r.value = move v
+      return true
+
     r.open[^1].members.add move v
 
 iterator readEach*(r: var Reader, src: openArray[char]): Value =
@@ -997,7 +1079,7 @@ iterator readEach*(r: var Reader, src: openArray[char]): Value =
 proc readOne*(r: var Reader, src: openArray[char]): Value =
   for one in r.readEach(src):
     return one
-  refuse("failed to read one")
+  raiseAssert "failed to read one"
 
 proc readAll*(r: var Reader, src: openArray[char]): seq[Value] =
   for each in r.readEach(src):
@@ -1019,7 +1101,7 @@ type
     e.writeClose()
 
 proc writeHeader(dst: var string, kind: Kind, mark: bool, len: int) =
-  guard kind in WireKinds, "invalid wire kind"
+  doAssert kind in ValueKinds, "cannot write kind"
   let
     k: byte = kind.ord.byte
     m: byte = if mark: MarkBit else: 0
@@ -1037,12 +1119,12 @@ proc writeNull*(dst: var string, mark: bool) =
   dst.writeHeader(bNil, mark, 0)
 
 proc writeAtom*(dst: var string, kind: Kind, mark: bool, payload: string) =
-  guard payload.len <= MaxAtomPayload.int, "payload too large"
+  doAssert payload.len <= MaxAtomPayload.int, "payload too large"
   dst.writeHeader(kind, mark, payload.len)
   dst.add payload
 
 proc writeOpen*(dst: var string, kind: Kind, mark: bool) =
-  guard kind in bList..bSet, "tried to open a non frame"
+  doAssert kind in FrameKinds, "tried to open a non frame"
   dst.writeHeader(kind, mark, 0)
 
 proc writeClose*(dst: var string) =
@@ -1051,7 +1133,7 @@ proc writeClose*(dst: var string) =
 proc write*(n: Value, enc: var Enc) =
   case n.kind
   of bNone:
-    refuse "cannot write a none value"
+    raiseAssert "cannot write a none value"
   of bNil:
     enc.writeNull(n.mark)
   of bNum:
@@ -1064,7 +1146,7 @@ proc write*(n: Value, enc: var Enc) =
       each.write(enc)
     enc.writeClose
   of bLive:
-    refuse "cannot write a live value, must reify first"
+    raiseAssert "cannot write a live value, must reify first"
 
 # ==================================================
 # Sugar
@@ -1154,7 +1236,7 @@ func truncated(a, b: BigInt): tuple[q, r: BigInt] =
   ## divmod(a,b) with rounding toward zero to match
   ## div rounding semantics with nim ints.
   let zero = initBigInt(0)
-  guard b != zero, "division by zero"
+  doAssert b != zero, "division by zero"
   result = divmod(a, b)
   if result.r != zero and (a < zero) != (b < zero):
     result.q += initBigInt(1)
