@@ -1021,13 +1021,15 @@ proc readCE*(r: var Reader, src: openArray[char], pos: var int): bool =
           invalid DictKeyStranded
         if not f.members.inDictOrder:
           invalid DictKeyNotAscending
-        let els = fromRavel move f.members
-        v = Value(kind: bDict, mark: f.mark, dictVal: els)
+        v = Value(kind: bDict,
+                  mark: f.mark,
+                  dictVal: fromRavel(move f.members, sorted = true, unique = true))
       of bSet:
         if not f.members.inSetOrder:
           invalid SetNotAscending
-        let els = toBSet move f.members
-        v = Value(kind: bSet, mark: f.mark, setVal: els)
+        v = Value(kind: bSet,
+                  mark: f.mark,
+                  setVal: toBSet(move f.members, sorted = true, unique = true))
       else: discard
     else:
       let h = headers[r.head[0]]
@@ -1070,13 +1072,13 @@ proc readCE*(r: var Reader, src: openArray[char], pos: var int): bool =
       r.size = 0
       r.value = move v
       return true
-
-    r.open[^1].members.add move v
+    else:
+      r.open[^1].members.add move v
 
 iterator readEach*(r: var Reader, src: openArray[char]): Value =
   var pos = 0
   while r.readCE(src, pos):
-    doAssert r.isOk
+    doAssert r.isOk and not r.value.isNone
     yield move r.value
 
 proc readOne*(r: var Reader, src: openArray[char]): Value =
