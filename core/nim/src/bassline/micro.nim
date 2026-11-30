@@ -660,10 +660,25 @@ proc `mark=`*(self: var Value, m: bool) =
     self.mark = m
 
 # ================
-# Members
+# Frame Access
 # ================
 
+
 proc len*(a: Value): int =
+  ## Retrieves a frames element len, or -1 if it's not a frame.
+  ##
+  ## for dicts this is how many kv pairs there are, NOT the flat ravel
+  ## len. Use `frameLen` for that.
+  case a.kind
+  of bList, bRec:
+    a.seqVal.len
+  of bDict:
+    a.dictVal.len
+  of bSet:
+    a.setVal.len
+  else: -1
+
+proc frameLen*(a: Value): int =
   case a.kind
   of bList, bRec:
     a.seqVal.len
@@ -671,7 +686,7 @@ proc len*(a: Value): int =
     a.dictVal.len * 2
   of bSet:
     a.setVal.len
-  else: 0
+  else: -1
 
 proc nth*(a: seq[Value], i: int): lent Value {.inline.} =
   if i notin 0..<a.len:
@@ -704,7 +719,7 @@ proc normalize*(self: var Value) =
 
 iterator items*(a: Value): lent Value =
   if a in FrameKinds:
-    for i in 0..<a.len:
+    for i in 0..<a.frameLen:
       yield a.nth(i)
 
 iterator members*(a: Value): lent Value =
@@ -787,14 +802,9 @@ proc hash*(self: Value): Hash =
   of bText, bSym, bBytes:
     h = h !& self.strVal.hash
     finish
-  of bList, bRec:
-    h = h !& self.seqVal.hash
-    finish
-  of bDict:
-    h = h !& self.dictVal.hash
-    finish
-  of bSet:
-    h = h !& self.setVal.hash
+  of bList, bRec, bDict, bSet:
+    for each in self:
+      h = h !& each.hash
     finish
   of bLive: discard
 

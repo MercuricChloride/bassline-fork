@@ -32,7 +32,7 @@ proc isSpread(n: Value): bool =
 
 proc trailingRest(v: Value): Sigil =
   if v.len > 0:
-    let s = v.seqVal[^1].sigilOf
+    let s = v.seqVal[v.len - 1].sigilOf
     if not s.isNil and s.kind == Rest:
       return s
 
@@ -187,7 +187,7 @@ macro blet*(text: string, exported: static bool = true): untyped =
 # ================
 
 proc slotOf(dict, key: Value): int =
-  var (lo, hi) = (0, dict.len div 2)
+  var (lo, hi) = (0, dict.len)
   while lo < hi:
     let
       mid = (lo + hi) div 2
@@ -198,7 +198,8 @@ proc slotOf(dict, key: Value): int =
   -1
 
 proc restFrom(v: Value, start: int): seq[Value] =
-  v.seqVal[start .. ^1]
+  for i in start..<v.len:
+    result.add v.seqVal[i]
 
 type Fitting = object
   pattern: NimNode
