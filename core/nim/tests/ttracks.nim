@@ -164,7 +164,7 @@ suite "turns":
     t.reviseIt:
       it[0] = bl"b"
     t.reviseIt:
-      it[0] = bl"b"                                      # changes nothing, tells no one
+      it[0] = bl"b" # changes None, tells no one
     check m.heard == @["added 0", "ended", "revised", "ended"]
 
   test "the writes in a turn each land as they are made, and the turn ends once after them":

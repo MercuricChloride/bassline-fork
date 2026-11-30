@@ -106,13 +106,12 @@ const
   EndByte*: byte = 0xA0
   MarkBit*: byte = 0x08
 
-
-var nothing {.threadvar.}: Value
+var nothingVar {.threadvar.}: Value
   ## private singleton zero value so we can return a lent Nothing
 var nothingVM {.compileTime.}: Value
   ## the VM can't read a threadvar, so macros borrow this one
 
-template returnNothing() =
+template returnNothing =
   # a lent result can't borrow from a `when nimvm` expression, only from
   # a return in each branch. Nothing writes either singleton, so reading
   # one has no side effect, and the VM has no threads to be unsafe across
@@ -121,7 +120,7 @@ template returnNothing() =
       return nothingVM
   else:
     {.cast(noSideEffect).}:
-      return nothing
+      return nothingVar
 
 # ================
 # Reader limits
@@ -321,7 +320,7 @@ proc inSetOrder*(members: openArray[Value]): bool =
   true
 
 # ================
-# Numbers
+# BNum
 # ================
 
 proc initNum*(n: SomeInteger): BNum =
@@ -491,7 +490,7 @@ proc len*(self: BDict): int =
 
 proc nth*(self: BDict, i: int): lent Value {.inline.} =
   if i notin 0 ..< self.len*2:
-    returnNothing()
+    returnNothing
   elif i mod 2 == 0:
     return self.data[i div 2].key
   else:
@@ -500,7 +499,7 @@ proc nth*(self: BDict, i: int): lent Value {.inline.} =
 proc `[]`*(self: BDict, key: Value): lent Value =
   let i = self.indexOf(key)
   if i == -1:
-    returnNothing()
+    returnNothing
   else:
     return self.data[i].val
 
@@ -627,7 +626,7 @@ proc len*(self: BSet): int =
 
 proc nth*(self: BSet, i: int): lent Value {.inline.} =
   if i notin 0 ..< self.data.len:
-    returnNothing()
+    returnNothing
   else:
     return self.data[i]
 
@@ -676,7 +675,7 @@ proc len*(a: Value): int =
 
 proc nth*(a: seq[Value], i: int): lent Value {.inline.} =
   if i notin 0..<a.len:
-    returnNothing()
+    returnNothing
   else:
     return a[i]
 
@@ -798,51 +797,6 @@ proc hash*(self: Value): Hash =
     h = h !& self.setVal.hash
     finish
   of bLive: discard
-
-# ================
-# Constructors
-# ================
-
-template null*: Value =
-  Value(kind: bNil)
-
-template null*(m: bool): Value =
-  Value(kind: bNil, mark: m)
-
-## TODO: Refactor into "friendly" runtime constructors & checked ce
-## constructors that enforce constraints
-
-proc atom*(kind: Kind, payload: sink string, mark = false): Value {.inline.} =
-  doAssert kind in SizedKinds, "not an atom"
-  case kind
-  of bNum:
-    return Value(kind: bNum, mark: mark, numVal: initNum(payload))
-  of bText, bSym:
-    doAssert isValidUtf8(payload), "invalid utf8 bytes"
-    return Value(kind: kind, mark: mark, strVal: payload)
-  of bBytes:
-    return Value(kind: bBytes, mark: mark, strVal: payload)
-  else: discard
-
-proc frame*(kind: Kind, members: sink seq[Value], mark = false): Value =
-  doAssert kind in FrameKinds, "not a frame"
-
-  case kind
-  of bList:
-    return Value(kind: kind, mark: mark, seqVal: members)
-  of bRec:
-    doAssert members.len > 0, "record must have a head"
-    return Value(kind: kind, mark: mark, seqVal: members)
-  of bDict:
-    doAssert members.len mod 2 == 0, "dict cannot have stranded keys"
-    doAssert members.inDictOrder, "dict keys must be strictly ascending"
-    let dict = fromRavel(members, sorted = true, unique = true)
-    return Value(kind: bDict, mark: mark, dictVal: dict)
-  of bSet:
-    doAssert members.inSetOrder, "set elements must be strictly ascending"
-    let els = toBSet(members, sorted = true, unique = true)
-    return Value(kind: bSet, mark: mark, setVal: els)
-  else: discard
 
 # ================
 # Reification
@@ -1084,7 +1038,6 @@ iterator readEach*(r: var Reader, src: openArray[char]): Value =
 proc readOne*(r: var Reader, src: openArray[char]): Value =
   for one in r.readEach(src):
     return one
-  raiseAssert "failed to read one"
 
 proc readAll*(r: var Reader, src: openArray[char]): seq[Value] =
   for each in r.readEach(src):
@@ -1333,7 +1286,7 @@ proc `[]`*(self: Value, idx: int): lent Value =
   if idx in 0..<self.seqVal.len:
     return self.seqVal[idx]
   else:
-    returnNothing()
+    returnNothing
 
 proc `[]=`*(self: var Value, idx: int, val: sink Value) =
   doAssert self.kind in {bList, bRec}, "invalid pos assignment"
@@ -1344,7 +1297,7 @@ proc `[]=`*(self: var Value, idx: int, val: sink Value) =
 proc `[]`*(self, key: Value): lent Value =
   doAssert self.kind == bDict, "invalid value index"
   if key.isNone:
-    returnNothing()
+    returnNothing
   else:
     return self.dictVal[key]
 
@@ -1384,6 +1337,15 @@ proc add*(self: var Value, val: sink Value) =
     self.setVal.incl val
   else: discard
 
+template null*: Value =
+  Value(kind: bNil)
+
+template null*(m: bool): Value =
+  Value(kind: bNil, mark: m)
+
+template None*: Value =
+  Value()
+
 proc Num*(n: SomeInteger, mark = false): Value =
   Value(kind: bNum, mark: mark, numVal: initNum(n))
 
@@ -1391,35 +1353,35 @@ proc Num*(n: sink BigInt, mark = false): Value =
   Value(kind: bNum, mark: mark, numVal: initNum(n))
 
 proc Num*(s: sink string, mark = false): Value =
-  atom(bNum, s, mark)
+  Value(kind: bNum, mark: mark, numVal: initNum(s))
 
 proc Text*(s: sink string, mark = false): Value =
-  atom(bText, s, mark)
+  Value(kind: bText, mark: mark, strVal: s)
 
 proc Sym*(s: sink string, mark = false): Value =
-  atom(bSym, s, mark)
+  Value(kind: bSym, mark: mark, strVal: s)
 
 proc Bytes*(s: sink string, mark = false): Value =
-  atom(bBytes, s, mark)
+  Value(kind: bBytes, mark: mark, strVal: s)
 
 proc List*(els: sink seq[Value], mark = false): Value =
-  frame(bList, els, mark)
+  Value(kind: bList, mark: mark, seqVal: els)
 
 proc Rec*(els: sink seq[Value], mark = false): Value =
-  frame(bRec, els, mark)
+  doAssert els.len > 0, "record missing head"
+  Value(kind: bRec, mark: mark, seqVal: els)
 
-proc Dict*(els: sink seq[(Value, Value)], mark = false): Value =
-  Value(kind: bDict, mark: mark, dictVal: els.toBDict)
+proc Dict*(els: sink seq[(Value, Value)],
+           mark = false, sorted = false, unique = false): Value =
+  Value(kind: bDict, mark: mark, dictVal: els.toBDict(sorted, unique))
 
-proc Set*(els: sink seq[Value], mark = false): Value =
-  Value(kind: bSet, mark: mark, setVal: els.toBSet)
+proc Set*(els: sink seq[Value],
+          mark = false, sorted = false, unique = false): Value =
+  Value(kind: bSet, mark: mark, setVal: els.toBSet(sorted, unique))
 
 proc Bound*(s: Live): Value =
   doAssert not s.isNil, "s cannot be nil"
   Value(kind: bLive, liveVal: s)
-
-template None*: Value =
-  Value()
 
 const
   marked* = some true
@@ -1445,4 +1407,5 @@ proc rewrite*(self: var Value,
   for each in self.members(result):
     if each.rewrite(p,f):
       result = true
+
 {.pop gcsafe, raises: [].}

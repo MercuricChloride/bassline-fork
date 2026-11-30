@@ -72,9 +72,8 @@ suite "live values":
     var reader = initReader()
     check reader.readOne(bytes) == folder.reified
 
-  test "cannot mark None":
-    var
-      n = None
+  test "cannot mark none":
+    var n = None
     check not n.mark
     n.mark = true
     check not n.mark

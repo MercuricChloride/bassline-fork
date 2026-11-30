@@ -20,6 +20,7 @@ const SigilChars: array[SigilKind, char] = ['$', '@', '&']
 proc spelling(s: Sigil): string =
   SigilChars[s.kind] & s.name
 
+# TODO: This should be an assert instead of returning nil
 proc sigilOf(n: Value): Sigil =
   if n.isLive:
     Sigil(n.liveVal)
@@ -106,7 +107,7 @@ proc codegen(v: Value, at: NimNode): NimNode =
   let mark = newLit(v.mark)
   case v.kind
   of bNone:
-    newCall(bindSym"None")
+    bindSym"None"
   of bNil:
     newCall(bindSym"null", mark)
   of bNum:
