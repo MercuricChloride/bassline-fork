@@ -294,8 +294,8 @@ proc isValidUtf8*(str: string): bool =
 # Frame Laws
 # ================
 
-proc cmp*(a, b: Value): int
-proc `==`*(a, b: Value): bool
+func cmp*(a, b: Value): int
+func `==`*(a, b: Value): bool
 proc hash*(self: Value): Hash
 
 proc inDictOrder*(ravel: openArray[Value]): bool =
@@ -594,7 +594,10 @@ iterator items*(self: BSet): lent Value =
     yield self.data[i]
 
 proc indexOf(self: BSet, item: Value): int =
-  self.data.binarySearch(item, cmp)
+  if item.isNone:
+    -1
+  else:
+    self.data.binarySearch(item, cmp)
 
 proc contains*(self: BSet, item: Value): bool =
   self.indexOf(item) != -1
@@ -605,8 +608,9 @@ proc hash*(self: BSet): Hash =
   result = !$result
 
 proc incl*(self: var BSet, item: sink Value) =
+  if item.isNone:
+    return
   let i = self.data.lowerBound(item, cmp)
-
   if i < self.data.len and self.data[i] == item:
     return
 
@@ -647,9 +651,6 @@ proc toBSet*(self: openArray[Value], sorted = false, unique = false): BSet =
 # Values
 # ================
 
-method reified*(self: Live): Value {.base, sideEffect, gcSafe.} =
-  discard
-
 proc mark*(self: Value): lent bool =
   self.mark
 
@@ -659,10 +660,54 @@ proc `mark=`*(self: var Value, m: bool) =
   else:
     self.mark = m
 
+{.push sideEffect.}
+
+method reified*(self: Live): Value {.base.} =
+  discard
+
+# Frame Protocol
+
+method contains*(self: Live, val: Value): bool {.base.} =
+  false
+
+# Indexed Protocol
+
+method get*(self: Live, idx: int): lent Value {.base.} =
+  returnNothing
+
+method put*(self: Live, idx: int, val: sink Value) {.base.} =
+  raiseAssert "put(self: Live, idx: int, val: sink Value) not implemented"
+
+method delete*(self: Live, idx: int) {.base.} =
+  raiseAssert "delete(self: Live, idx: int) not implemented"
+
+method add*(self: Live, val: sink Value) {.base.} =
+  raiseAssert "add(self: Live, val: sink Value)"
+
+# Associative Protocol
+
+method get*(self: Live, key: Value): lent Value {.base.} =
+  returnNothing
+
+method put*(self: Live, key, val: sink Value) {.base.} =
+  raiseAssert "put(self: Live, key, val: sink Value) not implemented"
+
+method delete*(self: Live, key: Value) {.base.} =
+  raiseAssert "delete(self: Live, key: Value) not implemented"
+
+# Set protocol
+
+method incl*(self: Live, val: sink Value) {.base.} =
+  raiseAssert "incl(self: Live, val: sink Value) not implemented"
+
+method excl*(self: Live, val: Value) {.base.} =
+  raiseAssert "excl(self: Live, val: Value) not implemented"
+
+{.pop.}
+
 # ================
 # Frame Access
 # ================
-
 
 proc len*(a: Value): int =
   ## Retrieves a frames element len, or -1 if it's not a frame.
@@ -704,8 +749,6 @@ proc nth*(a: Value, i: int): lent Value {.inline.} =
     return a.setVal.nth(i)
   else:
     raiseAssert "not a frame"
-
-proc cmp*(a, b: Live): int
 
 proc normalize*(self: var Value) =
   case self.kind
@@ -751,10 +794,10 @@ iterator members*(v: var Value, changed: var bool): var Value =
 # Order & hash
 # ================
 
-proc cmp*(a, b: Live): int =
+func cmp*(a, b: Live): int =
   cmp(cast[int](a), cast[int](b))
 
-proc cmp*(a, b: Value): int =
+func cmp*(a, b: Value): int =
   template `??`(x,y) =
     let r = cmp(x,y)
     if r != 0: return r
@@ -769,19 +812,19 @@ proc cmp*(a, b: Value): int =
   of bText, bSym, bBytes:
     cmpShortlex(a.strVal, b.strVal)
   of bList,bRec,bDict,bSet:
-    for i in 0 ..< min(a.len, b.len):
+    for i in 0 ..< min(a.frameLen, b.frameLen):
       a.nth(i) ?? b.nth(i)
-    cmp(b.len, a.len)
+    cmp(b.frameLen, a.frameLen)
   of bLive:
     cmp(a.liveVal, b.liveVal)
 
-proc `==`*(a, b: Value): bool =
+func `==`*(a, b: Value): bool =
   cmp(a, b) == 0
 
-proc `<`*(a, b: Value): bool =
+func `<`*(a, b: Value): bool =
   cmp(a, b) < 0
 
-proc `<=`*(a, b: Value): bool =
+func `<=`*(a, b: Value): bool =
   cmp(a, b) <= 0
 
 proc hash*(self: Live): Hash =
@@ -1292,35 +1335,36 @@ proc `~`*(self: sink Value): Value =
   self
 
 proc `[]`*(self: Value, idx: int): lent Value =
-  doAssert self.kind in {bList, bRec}, "cannot index value"
-  if idx in 0..<self.seqVal.len:
+  doAssert self.kind in {bList, bRec, bLive}, "cannot index value"
+  if self.isLive:
+    return self.liveVal.get(idx)
+  elif idx in 0..<self.seqVal.len:
     return self.seqVal[idx]
   else:
     returnNothing
 
 proc `[]=`*(self: var Value, idx: int, val: sink Value) =
-  doAssert self.kind in {bList, bRec}, "invalid pos assignment"
-  doAssert idx < self.seqVal.len, "out of bounds"
+  doAssert self.kind in {bList, bRec, bLive}, "invalid pos assignment"
   doAssert not val.isNone, "cannot set a none value"
-  self.seqVal[idx] = val
-
-proc `[]`*(self, key: Value): lent Value =
-  doAssert self.kind == bDict, "invalid value index"
-  if key.isNone:
-    returnNothing
+  if self.isLive:
+    self.liveVal.put(idx, val)
   else:
-    return self.dictVal[key]
+    doAssert idx < self.seqVal.len, "out of bounds"
+    self.seqVal[idx] = val
 
-proc `[]=`*(self: var Value, key, val: sink Value) =
-  doAssert self.kind == bDict, "invalid value assignment"
-  if isNone key or val:
-    return
-  self.dictVal[key] = val
+proc delete*(self: var Value, idx: int) =
+  doAssert self.kind in {bList, bRec, bLive}, "invalid delete(int)"
+  case self.kind
+  of bList, bRec:
+    self.seqVal.delete(idx)
+  of bLive:
+    self.liveVal.delete(idx)
+  else: discard
 
 proc contains*(self, key: Value): bool =
   if isNone self or key:
     return false
-  doAssert self.kind in FrameKinds, "not a frame"
+  doAssert self.kind in FrameKinds or self.isLive, "invalid contains"
   case self.kind
   of bList, bRec:
     return key in self.seqVal
@@ -1328,14 +1372,57 @@ proc contains*(self, key: Value): bool =
     return self.dictVal.indexOf(key) != -1
   of bSet:
     return key in self.setVal
+  of bLive:
+    return key in self.liveVal
   else: discard
 
+proc `[]`*(self, key: Value): lent Value =
+  doAssert self.kind in {bDict, bLive}, "invalid value index"
+  if key.isNone:
+    returnNothing
+  elif self.isLive:
+    return self.liveVal.get(key)
+  else:
+    return self.dictVal[key]
+
+proc `[]=`*(self: var Value, key, val: sink Value) =
+  doAssert self.kind in {bDict, bLive}, "invalid value assignment"
+  if isNone key or val:
+    return
+  elif self.isLive:
+    self.liveVal.put(key, val)
+  else:
+    self.dictVal[key] = val
+
+proc delete*(self: var Value, key: Value) =
+  doAssert self.kind in {bDict, bLive}, "invalid delete(Value)"
+  if key.isNone:
+    return
+  elif self.isLive:
+    self.liveVal.delete(key)
+  else:
+    self.dictVal.delete(key)
+
 proc incl*(self: var Value, val: sink Value) =
-  doAssert self.kind == bSet, "invalid incl"
-  self.setVal.incl val
+  doAssert self.kind in {bSet, bLive}, "invalid incl"
+  if val.isNone:
+    return
+  elif self.isLive:
+    self.liveVal.incl val
+  else:
+    self.setVal.incl val
+
+proc excl*(self: var Value, val: sink Value) =
+  doAssert self.kind in {bSet, bLive}, "invalid excl"
+  if val.isNone:
+    return
+  elif self.isLive:
+    self.liveVal.excl val
+  else:
+    self.setVal.excl val
 
 proc add*(self: var Value, val: sink Value) =
-  doAssert self.kind in FrameKinds
+  doAssert self.kind in FrameKinds or self.isLive, "invalid add"
   if val.isNone:
     return
   case self.kind
@@ -1345,6 +1432,8 @@ proc add*(self: var Value, val: sink Value) =
     self[val[0]] = val[1]
   of bSet:
     self.setVal.incl val
+  of bLive:
+    self.liveVal.add val
   else: discard
 
 template null*: Value =
@@ -1418,4 +1507,4 @@ proc rewrite*(self: var Value,
     if each.rewrite(p,f):
       result = true
 
-{.pop gcsafe, raises: [].}
+{.pop.}
