@@ -488,7 +488,7 @@ proc contains*(self: BDict, key: Value): bool =
 proc len*(self: BDict): int =
   self.data.len
 
-proc nth*(self: BDict, i: int): lent Value {.inline.} =
+func nth*(self: BDict, i: int): lent Value {.inline.} =
   if i notin 0 ..< self.len*2:
     returnNothing
   elif i mod 2 == 0:
@@ -628,7 +628,7 @@ proc excl*(self: var BSet, item: Value) =
 proc len*(self: BSet): int =
   self.data.len
 
-proc nth*(self: BSet, i: int): lent Value {.inline.} =
+func nth*(self: BSet, i: int): lent Value {.inline.} =
   if i notin 0 ..< self.data.len:
     returnNothing
   else:
@@ -665,12 +665,10 @@ proc `mark=`*(self: var Value, m: bool) =
 method reified*(self: Live): Value {.base.} =
   discard
 
-# Frame Protocol
-
-method contains*(self: Live, val: Value): bool {.base.} =
-  false
-
 # Indexed Protocol
+
+method len*(self: Live): int {.base.} =
+  -1
 
 method get*(self: Live, idx: int): lent Value {.base.} =
   returnNothing
@@ -697,6 +695,9 @@ method delete*(self: Live, key: Value) {.base.} =
 
 # Set protocol
 
+method contains*(self: Live, val: Value): bool {.base.} =
+  false
+
 method incl*(self: Live, val: sink Value) {.base.} =
   raiseAssert "incl(self: Live, val: sink Value) not implemented"
 
@@ -721,6 +722,11 @@ proc len*(a: Value): int =
     a.dictVal.len
   of bSet:
     a.setVal.len
+  of bLive:
+    when nimvm:
+      -1
+    else:
+      a.liveVal.len
   else: -1
 
 proc frameLen*(a: Value): int =
@@ -733,13 +739,13 @@ proc frameLen*(a: Value): int =
     a.setVal.len
   else: -1
 
-proc nth*(a: seq[Value], i: int): lent Value {.inline.} =
+func nth*(a: seq[Value], i: int): lent Value =
   if i notin 0..<a.len:
-    returnNothing
+      returnNothing
   else:
     return a[i]
 
-proc nth*(a: Value, i: int): lent Value {.inline.} =
+func nth*(a: Value, i: int): lent Value {.inline.} =
   case a.kind
   of bList, bRec:
     return a.seqVal.nth(i)
