@@ -100,5 +100,5 @@ suite "document":
     matchValue c:
     of "(document $text $values)":
       test text.payload:
-        check Value.parseMany(text.payload) == values.seqVal
+        check List(Value.parseMany(text.payload)) == values
     else: discard

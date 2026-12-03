@@ -17,15 +17,26 @@ proc readAll(bytes: string): seq[Value] =
   var r = initReader()
   for v in r.readEach(bytes):
     result.add v
-  doAssert not r.starved, "input ended inside a value"
+  doAssert r.isOk and not r.isStarved, "input ended inside a value"
 
-template best(label: string, body: untyped) =
+proc nodes(v: Value): int =
+  result = 1
+  if v.kind == bDict:
+    for key, val in v.entries:
+      result += key.nodes + val.nodes
+  else:
+    for m in v:
+      result += m.nodes
+
+template best(label: string, bytes, nodes: int, body: untyped) =
   var ms = float.high
   for _ in 0 ..< 7:
     let start = getMonoTime()
     body
     ms = min(ms, (getMonoTime() - start).inNanoseconds.float / 1e6)
-  echo label.alignLeft(8), formatFloat(ms, ffDecimal, 1).align(8), " ms"
+  echo label.alignLeft(8), formatFloat(ms, ffDecimal, 1).align(8), " ms",
+    formatFloat(bytes.float / 1e3 / ms, ffDecimal, 1).align(10), " MB/s",
+    formatFloat(ms * 1e6 / nodes.float, ffDecimal, 1).align(8), " ns/node"
 
 proc main =
   when not defined(release):
@@ -45,23 +56,22 @@ proc main =
   for i in 0 ..< input.len:
     for v in r.readEach(input.toOpenArray(i, i)):
       v.write trickled
-  doAssert trickled == input and not r.starved, "reading a byte at a time changed the bytes"
+  doAssert trickled == input and r.isOk and not r.isStarved, "reading a byte at a time changed the bytes"
 
-  for i in 0 ..< min(values.len, 2_000):
-    doAssert Value.parse($values[i]) == values[i], "printing and reading back changed a value"
+  var count = 0
+  for v in values:
+    count += v.nodes
 
-  echo formatFloat(input.len / 1_000_000, ffDecimal, 1), " MB, ", values.len, " values"
-  best "decode":
+  echo formatFloat(input.len / 1_000_000, ffDecimal, 1), " MB, ", values.len, " values, ",
+    count, " nodes"
+  best "decode", input.len, count:
     var r = initReader()
     var pos = 0
     while r.readCE(input, pos): discard
   var o: string
-  best "encode":
+  best "encode", input.len, count:
     o.setLen 0
     for v in values:
       v.write o
-  best "print":
-    for i in 0 ..< min(values.len, 20_000):
-      o = $values[i]
 
 main()

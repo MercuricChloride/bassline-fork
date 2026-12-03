@@ -12,6 +12,27 @@ The core of Bassline should implement:
 - A binary decoder and encoder for Bassline values
 - The textual syntax reader / writer
 
+* Defining the difference between lists & records
+
+Lists & records are effectively identical in how they are implemented
+internally. They are both sequences, but then what is the distinction
+between them?
+
+A record is intended to represent a specific form for a thing, whereas
+a list is used to express a sequence of things.
+
+For example if we want to define a procedure that zips a collection of
+keys and a collection of values into a dict should we express this
+with a record or a list?
+
+In this case it's more appropriate to use a list than a record, since
+we aren't expressing another other than the sequence of the keys &
+values.
+
+Now if we wanted to express the zip invocation, then this is more
+appropriate to use a record for, since we are expressing a particular
+form of invocation.
+
 * Useful semantics for Bassline values
 
 Bassline doesn't have any root semantics so feel free to ignore this
@@ -28,106 +49,266 @@ design tension when mixing programming styles that use references to
 "live" objects (such as a resolved file handle) and "dead" values
 (described by the data model). An ergonomic implementation of Bassline
 should use a polymorphic value type that can support both dead objects
-and the live objects they denote within the same type.
+and the live objects they denote within the same type. Additionally, I
+think it's useful to have a zero value that's distinct from nil which
+let's fully model the epistemic stance that Bassline takes.
 
-The nim implementation is a good reference for how to do this. We
-define a =Node= case object (sum type) with two possible
-representations. A =Plain(Value)= and a =Bound(Live)=. The Plain value is
-the "dead" representation that mimics the structures in the data
-model. The "live" variant is an inheritable ref object.
+The nim implementation is a good reference for how to do this.
+
+#+BEGIN_SRC nim
+  type
+    Kind* = enum
+      bNone
+      bNil
+      bNum, bText, bSym, bBytes,
+      bList, bRec, bDict, bSet
+      bLive
+#+END_SRC
+
+Starting with our =Kind= enum, it includes the 9 value types that
+Bassline supports. Nil, Num, Text, Sym, Bytes, List, Record, Dict, Set.
+
+In addition to these we define a distinguished zero value, =bNone= which
+expresses "nothing" (distinct from =bNil= which is asserted absence),
+and behaves similar to =Option[Value]=. As well as =bLive= which allows
+for a value to carry a live object using reference semantics.
 
 This allows us to copy references to the live objects, meaning that
 once a node is bound, it can be shared by consumers while keeping
 value semantics for the plain case.
 
- #+BEGIN_SRC nim
-   type
-     Live* = ref object of RootObj
-
-     Node* = object
-       case
-       of Plain:
-         value*: Value
-       of Bound:
-         live*: Live
-
-     Value* = object
-       mark*: bool
-       case kind*: Kind
-       of bNil: discard
-       of bNum:
-         vnum*: BNum
-       of bText, bSym, bBytes:
-         vstr*: string
-       of bList, bRec:
-         vseq*: seq[Node]
-       of bDict:
-         vdict*: SortedTable[Node, Node]
-       of bSet:
-         vset*: SortedSet[Node]
-
- #+END_SRC
-
-There is only one required method for live objects, =reified=, which
-allows a live object to denote itself as a value. This isn't required
-to be a perfect denotation, nor is it required to be
-determinstic. It's just how the value by default denotes itself.
-
-#+BEGIN_SRC nim
-  method reified*(self: Live): Value
-#+END_SRC
-
-Two things I think are worth noting in the design here:
-
-1. This split allows for use of live objects within our frame types
-2. The reified method returns a Value which keeps things productive,
-   but doesn't require making a wrapper object understand how to
-   denote it's children if they are live.
-
-** Frame interfaces
-
-NOTE: This isn't implemented yet and simply some thoughts on semantics
-
-One design tension with the =Node= approach is that it blurs the line
-between whether something should be treated as a value or as a live
-object since their overlap isn't well defined currently.
-
-Currently we have =to/asValue= as node, which allows us to work with a
-owned / lent Value from a node. As well as =toNode= to turn a =Value/Live=
-into a =Node=.
-
-These work but they are rather ugly in my opinion. We have similar
-kinds of friction when working with =Value= itself, since frame members
-are nodes.
-
-One potential remedy for this would be to simply consolidate the Value
-representation into a single type where the discriminant enum includes
-the live type. So something like:
-
 #+BEGIN_SRC nim
   type
-    ValueKind* = enum
-      vkNone, vkNil,
-      vkNum, vkText, vkSym, vkBytes,
-      vkList, vkRec, vkDict, vkSet,
-      vkLive
+    Kind* = enum
+      bNone
+      # This isn't a valid value kind in the data model, however it
+      # gives us a useful zero value that's distinct from bNil. It also
+      # makes the valid kind ordinals line up with the data model
+      bNil
+      bNum, bText, bSym, bBytes,
+      bList, bRec, bDict, bSet
+      bLive
+      # similar to bNone, this isn't a valid kind in the data model
 
     Live* = ref object of RootObj
 
     Value* = object
-      mark*: bool
-      case kind*: ValueKind
-      of vkNone, vkNil: discard
-      of vkNum:
+      mark: bool
+      case kind*: Kind
+      of bNone, bNil:
+        discard
+      of bNum:
         numVal*: BNum
-      of vkText, vkSym, vkBytes:
+      of bText, bSym, bBytes:
         strVal*: string
-      of vkList, vkRec:
-        seqVal*: seq[Value]
-      of vkDict:
-        dictVal*: SortedTable[Value, Value]
-      of vkDict:
-        setVal*: SortedSet[Value]
-      of vkLive:
+      of bList, bRec:
+        seqVal: seq[Value]
+      of bDict:
+        dictVal: BDict
+      of bSet:
+        setVal: BSet
+      of bLive:
         liveVal*: Live
+
+  method reified*(self: Live): Value {.base, sideEffect, raises: [], gcsafe.} =
+    raiseAssert "reified not implemented"
+#+END_SRC
+
+There is only one required method for live objects, =reified=, which
+allows a live object to denote itself as a value. This isn't required
+to be a perfect denotation, nor is it required to be
+determinstic. It's just how the value by default denotes itself. It
+must give a value, never =None=.
+
+** Prevent marking None & Live values
+
+Because None & Live values aren't really values, they shouldn't be
+allowed to be marked. This just prevents silly issues regarding
+equality or hashing. If your language makes this easy in the type
+system that's good, otherwise you should just prevent modifications of
+the mark for these two cases.
+
+** Frame Protocol
+
+Our frames can be grouped as indexed frames which behave like
+sequences, associative frames like dicts, and boolean associative
+frames like sets.
+
+To support extensible frames we define a protocol for how live objects
+can behave as frames.
+
+=protocols= gives the set of =ValueProtocol= a value speaks. A list or
+record speaks =Indexed= and =Givable=, a dict or set =Associative= and
+=Givable=, and an atom none for now. A live object claims its own with
+the =protocols= method, and one that claims a protocol implements its
+reads. A value is read only through the protocols it speaks: the
+fields holding a list's, dict's or set's members are private, while
+=numVal=, =strVal= and =liveVal= stay public until atoms have
+protocols of their own.
+
+*** Frames as functions
+
+- A list or record is a total function over the indices =0..<len=.
+  Every index in that range holds a value, so there are no holes to
+  skip while iterating. Deleting a member renumbers the members after
+  it.
+- A dict is a partial function over all values. Its domain is the keys
+  it holds, and every other value maps to nothing.
+- A set is a function from values to presence. Its domain is its
+  members. Reading a member gives the member back, and reading
+  anything else gives nothing. A set is a dict whose values are
+  presence, which is why =keys= works for both.
+
+Every frame answers the same three questions about its domain, named
+for what the domain holds:
+
+|                      | indexed         | associative           |
+|----------------------+-----------------+-----------------------|
+| enumerate the domain | =v.low .. v.high= | =v.keys=                |
+| test the domain      | =i in v=          | =k in v=                |
+| read                 | =v[i]=            | =v[k]=                  |
+| walk                 | =for m in v=      | =for k, x in v.entries= |
+
+Walking an indexed frame gives its members, and walking an
+associative frame gives its keys, while =entries= gives each key with
+what it reads as. So =contains= on a list takes an index. Finding a value is =find= for an
+indexed frame, giving its first index, and =findKey= for an associative
+one, giving a key it is under.
+
+Reading outside the domain gives =None=. Writing =None= is a mistake for
+every frame. A list can't hold a hole, and a dict or set would have to
+guess between dropping the key and keeping what it held, neither of
+which should happen silently. Removing is always said outright, with
+=delete= or =excl=, and removing what isn't in the domain does nothing.
+
+Reading from =None= gives =None=. It reads as an empty frame of
+whichever protocol is asked, so a read through a missing member, as
+in =v[a][0]=, gives =None= rather than raising. A read can pun on
+=None= because it doesn't change the answer: we don't know. Writing
+to =None=, removing from it included, is a bug, since we can't change
+something we don't know.
+
+*** General designs
+
+**** Reading from a frame should return defaults not raise
+
+If we are using a live object as a frame, and reading from it, I don't
+think this should raise.
+
+It's only when we actually try to write to the frame, that it should
+raise.
+
+This is covered in the paragraph above talking about none punning.
+
+***** TODO Write some proper documentation about none punning and why it's not a horrific mistake
+
+*** Indexed Protocol
+
+Indexed frames should define the following methods:
+
+#+BEGIN_SRC nim
+  method len*(self: Live): int
+  method get*(self: Live, idx: Natural): lent Value
+  method put*(self: Live, idx: Natural, val: sink Value)
+  method insert*(self: Live, val: sink Value, idx: Natural)
+  method delete*(self: Live, idx: Natural): Value
+  method add*(self: Live, val: sink Value)
+#+END_SRC
+
+A live frame is only given an index in its domain, or its end for
+=insert=. Reading outside the domain, on either side, gives =None=
+before the frame is asked.
+
+A live indexed frame has no holes either: reading an index in its
+domain gives a value, never =None=. A live object that needs holes is
+an associative frame, keyed by its indices.
+
+*** Associative Protocol
+
+Associative frames should define the following methods:
+
+#+BEGIN_SRC nim
+  method get*(self: Live, key: Value): lent Value
+  method put*(self: Live, key, val: sink Value)
+  method delete*(self: Live, key: Value): Value
+  method keys*(self: Live): (iterator(): lent Value)
+#+END_SRC
+
+*** Deleting and editing
+
+=delete= gives back what it removed, moved out rather than copied
+(ideally anyway). A list or record gives up the member at an index and
+closes up behind it, a dict the value under a key, and a set a
+member. Deleting what isn't there gives =None=. Deleting from =None= is a
+defect, and so is deleting a record's last member.
+
+=edit= changes a member in place. It moves the member out of its
+place, runs a block on it, and moves it back once the block is done,
+however it leaves.
+
+#+BEGIN_SRC nim
+  room.edit(0, said): said.add bl"b"
+  let receipt = room.edit(0, said): said.give bl"b"
+#+END_SRC
+
+The block's last expression is the edit's, so a give inside keeps its
+receipt. A list's or record's members and a dict's values are edited
+in their places, which hold =None= while the block runs. That never
+changes the frame's domain, so a dict's values can be edited while its
+keys are walked. A set's members are its keys, so a set member is
+deleted and included again, and one edited into a member the set holds
+is nothing new. A dict's keys aren't edited: whoever changes one holds
+it already, and deletes the value and puts it under the new key.
+
+Putting a member back checks what moving it out can't:
+
+- An edit to =None= is a defect, as any write of =None= is.
+- A list, record or dict that changed around the place while the
+  member was out is a defect.
+
+Editing outside the domain, or editing =None=, is a defect. A live frame lends a copy through =get= and has it back
+through =put=.
+
+*** Set Protocol
+
+Set frames should define the following methods:
+
+#+BEGIN_SRC nim
+  method incl*(self: Live, val: sink Value)
+  method excl*(self: Live, val: Value)
+#+END_SRC
+
+*** Give Protocol
+
+Giving is the dual of subscripting. Subscripting asks a value about
+what it already holds, and =give= hands it something new to take in
+for itself. It answers with a receipt:
+
+- =None= is the anti-receipt: the receiver did nothing with it. A
+  connection that is closed says the same thing as a receiver that
+  passed something over, having decided from its own liveness.
+- =nil= is a receipt with nothing more to say.
+- Anything else is the receiver's own account of what it took and
+  where that left it, in its own words.
+
+The giver needn't understand a receipt. Giving is never a mistake: a
+receiver handles what it doesn't know as part of taking things in,
+and answers =None=. Giving isn't writing, so unlike the writes above,
+giving to =None= is no defect. Something given to nothing does
+nothing, and answers =None=.
+
+A plain frame answers =nil= when it took something:
+
+- An unmarked list given is its members, given in turn. Anything else,
+  a record, a marked list, a set or a dict, is given as one thing.
+- A list or record adds what it is given, and a set includes it.
+- A dict takes entries. An entry has no form of its own but a dict,
+  so a dict given to a dict has each of its entries put over what its
+  key held, and anything else is ignored.
+- A value that isn't a frame takes nothing.
+
+A live object is given the value whole and takes it as it will.
+
+#+BEGIN_SRC nim
+  method give*(self: Live, val: sink Value): Value
 #+END_SRC

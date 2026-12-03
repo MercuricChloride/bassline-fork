@@ -105,7 +105,7 @@ Any value may carry a *mark*, shifting its meaning from "something" to
 All values form proper trees. Cycles cannot be expressed and MUST be
 rejected at process boundaries.
 
-Note thatl atoms have internal structure at the representation level,
+Note that atoms have internal structure at the representation level,
 but atomhood is about the value space. That is to say an atom has no
 constituents that are themselves values.
 
@@ -158,7 +158,6 @@ from needing to implement identifier recognition over strings.
 
 A sequence of raw bytes, gives us a binary datatype.
 
-
 *** Frames
 
 While these frames can technically be used to represent each other,
@@ -167,7 +166,6 @@ they each exist for a distinct purpose and are distinct types.
 **** Lists (Ordered Framing)
 
 A sequence of values organized by position.
-
 
 **** Records (Ordered Labeled framing)
 
@@ -302,7 +300,6 @@ capable of expressing numbers as large as 4.3GB of raw data. 🤷
 
 Null has no payload and its length bits must be zero.
 
-
 **** Small payload
 
 Small payloads under 7 bytes have their length stored in the last 3
@@ -330,11 +327,10 @@ So the header, length, payload would be:
 #+BEGIN_EXAMPLE
        mark
   ╔════╦╩╦═══╗ ╔════════╗ ╔═══════╗
-  ║tttt║m║lll║ ║LLLLLLLL║ ║payload║
+  ║tttt║m║111║ ║LLLLLLLL║ ║payload║
   ╚═╦══╩═╩═╦═╝ ╚═══╦════╝ ╚═══════╝
     tag            ╚╸length
 #+END_EXAMPLE
-
 
 **** Large payload
 
@@ -402,7 +398,6 @@ cross-validate.
 
 Canonical equality is defined by bitwise equality of two values'
 canonically encoded forms.
-
 
 
 * Textual Syntax

@@ -23,11 +23,11 @@ proc newBinding*(key: sink Value): Binding =
 
 proc setBindings(self: var Value): bool {.discardable.} =
   if self.kind != bSet: return
-  var changed: bool
-  for each in self.members(changed):
-    each = Bound newBinding(each)
-    changed = true
-  changed
+  var bound = Set()
+  for each in self:
+    bound.incl Bound newBinding(each)
+  self = bound
+  true
 
 proc main =
   var
@@ -39,7 +39,7 @@ proc main =
 
   bindings.setBindings
 
-  for each in bindings.members:
+  for each in bindings:
     echo each
 
 main()

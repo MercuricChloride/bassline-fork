@@ -62,6 +62,36 @@ suite "live values":
     check deep.isReified
     check deep == folder.reified
 
+  test "a set or dict is sorted again once its live members are reified":
+    var s = Set(@[Bound a, bl"{}"])
+    check s.reify
+    check s == Set(@[a.reified, bl"{}"])
+    var d = Dict(@[(Bound a, bl"1"), (bl"{}", bl"2")])
+    check d.reify
+    check d == Dict(@[(a.reified, bl"1"), (bl"{}", bl"2")])
+
+  test "set members reified into one are nothing new":
+    var s = Set(@[Bound a, Bound File(path: a.path)])
+    check s.reify
+    check s == Set(@[a.reified])
+
+  test "dict keys reified into one must hold the same value":
+    let twin = File(path: a.path)
+    var same = Dict(@[(Bound a, bl"1"), (Bound twin, bl"1")])
+    check same.reify
+    check same == Dict(@[(a.reified, bl"1")])
+    var differ = Dict(@[(Bound a, bl"1"), (Bound twin, bl"2")])
+    expect AssertionDefect: differ.reify
+
+  test "a plain set or dict reifies as itself":
+    var
+      s = bl"{a [b]}"
+      d = bl"{a: [b]}"
+    check not s.reify
+    check not d.reify
+    check s == bl"{a [b]}"
+    check d == bl"{a: [b]}"
+
   test "a value prints as what it stands for, all the way down":
     let folder = Bound Folder(files: @[a, b])
     check $folder == $folder.reified

@@ -11,10 +11,10 @@ method get(self: Held, idx: Natural): lent Value = self.held[idx.int]
 method add(self: Held, val: sink Value) = self.held.add val
 method put(self: Held, idx: Natural, val: sink Value) = self.held[idx.int] = val
 method insert(self: Held, val: sink Value, idx: Natural) = self.held.insert(val, idx.int)
-method take(self: Held, idx: Natural): Value = self.held.take(idx.int)
+method delete(self: Held, idx: Natural): Value = self.held.delete(idx.int)
 method get(self: Held, key: Value): lent Value = self.held[key]
 method put(self: Held, key, val: sink Value) = self.held[key] = val
-method take(self: Held, key: Value): Value = self.held.take(key)
+method delete(self: Held, key: Value): Value = self.held.delete(key)
 method contains(self: Held, key: Value): bool = key in self.held
 method keys(self: Held): (iterator(): lent Value {.raises: [], gcSafe.}) =
   let held = self
@@ -233,119 +233,129 @@ suite "each frame answers its own protocol":
     check r == bl"(b)"
     expect AssertionDefect: r.delete 0
 
-suite "taking a member out":
+suite "deleting gives back what was removed":
   test "a list or record gives up the member at an index":
     var l = bl"[a b c]"
-    check l.take(1) == bl"b"
+    check l.delete(1) == bl"b"
     check l == bl"[a c]"
     var r = bl"(a b)"
-    check r.take(0) == bl"a"
+    check r.delete(0) == bl"a"
     check r == bl"(b)"
-    expect AssertionDefect: discard r.take(0)
 
   test "a dict gives up the value under a key, and a set a member":
     var d = bl"{a: 1 b: 2}"
-    check d.take(bl"a") == bl"1"
+    check d.delete(bl"a") == bl"1"
     check d == bl"{b: 2}"
     var s = bl"{a b}"
-    check s.take(bl"b") == bl"b"
+    check s.delete(bl"b") == bl"b"
     check s == bl"{a}"
 
-  test "taking what isn't there takes nothing":
+  test "deleting what isn't there gives none":
     var l = bl"[a]"
-    check l.take(3).isNone
-    check l.take(-1).isNone
+    check l.delete(3).isNone
+    check l.delete(-1).isNone
     var d = bl"{a: 1}"
-    check d.take(bl"b").isNone
-    check d.take(None).isNone
+    check d.delete(bl"b").isNone
+    check d.delete(None).isNone
     check l == bl"[a]"
     check d == bl"{a: 1}"
 
-  test "nothing is taken from none":
-    var none = None
-    expect AssertionDefect: discard none.take(0)
-    expect AssertionDefect: discard none.take(bl"a")
-
   test "a live frame gives up its members":
     var l = Bound Held(held: bl"[a b]")
-    check l.take(0) == bl"a"
+    check l.delete(0) == bl"a"
     var d = Bound Held(held: bl"{a: 1}")
-    check d.take(bl"a") == bl"1"
+    check d.delete(bl"a") == bl"1"
     check Held(d.liveVal).held == bl"{:}"
 
 suite "editing a member in place":
   test "the member is changed where it is":
     var l = bl"[[a] b]"
-    l.edit(0): it.add bl"c"
+    l.edit(0, m): m.add bl"c"
     check l == bl"[[a c] b]"
     var d = bl"{a: [1]}"
-    d.edit(bl"a"): it.add bl"2"
+    d.edit(bl"a", xs): xs.add bl"2"
     check d == bl"{a: [1 2]}"
+    var r = bl"(a)"
+    r.edit(0, head): head = bl"b"
+    check r == bl"(b)"
 
   test "the body's value passes out, so a give keeps its receipt":
     var l = bl"[[a]]"
-    let receipt = l.edit(0): it.give bl"b"
+    let receipt = l.edit(0, m): m.give bl"b"
     check receipt == null
     var n = bl"[1]"
-    let ignored = n.edit(0): it.give bl"b"
+    let ignored = n.edit(0, m): m.give bl"b"
     check ignored.isNone
 
   test "edits nest":
-    var v = bl"{a: [{[1]}]}"
-    v.edit(bl"a"):
-      it.edit(0):
-        it.edit(bl"[1]"):
-          it.add bl"2"
-    check v == bl"{a: [{[1 2]}]}"
+    var v = bl"{a: [{b: [1]}]}"
+    v.edit(bl"a", xs):
+      xs.edit(0, d):
+        d.edit(bl"b", ys):
+          ys.add bl"2"
+    check v == bl"{a: [{b: [1 2]}]}"
 
   test "a member is out while the body runs":
     var l = bl"[[a] b]"
-    l.edit(0):
+    l.edit(0, m):
       check l[0].isNone
       check l.len == 2
+    var d = bl"{x: [1]}"
+    d.edit(bl"x", xs):
+      check d[bl"x"].isNone
     var s = bl"{[a] b}"
-    s.edit(bl"[a]"):
+    s.edit(bl"[a]", m):
       check bl"[a]" notin s
+
+  test "a dict's values change while its keys are walked":
+    var d = bl"{a: [1] b: [2]}"
+    for k in d.keys:
+      d.edit(k, xs): xs.add bl"0"
+    check d == bl"{a: [1 0] b: [2 0]}"
+
+  test "a set member is deleted and included again":
+    var s = bl"{[1] b}"
+    s.edit(bl"[1]", m): m.add bl"2"
+    check s == bl"{[1 2] b}"
 
   test "a set member edited into one the set holds is nothing new":
     var s = bl"{[1] [1 2]}"
-    s.edit(bl"[1]"): it.add bl"2"
+    s.edit(bl"[1]", m): m.add bl"2"
     check s == bl"{[1 2]}"
 
   test "the member goes back when the body leaves early":
     proc early(v: var Value) =
-      v.edit(0):
-        it.add bl"b"
+      v.edit(0, m):
+        m.add bl"b"
         return
     var l = bl"[[a]]"
     early(l)
     check l == bl"[[a b]]"
 
-  test "a live frame gives up the member and has it back":
+  test "a live frame lends a copy and has it back":
     var l = Bound Held(held: bl"[[a] c]")
-    l.edit(0):
-      check l.len == 1
-      it.add bl"b"
+    l.edit(0, m): m.add bl"b"
     check Held(l.liveVal).held == bl"[[a b] c]"
     var d = Bound Held(held: bl"{x: [1]}")
-    d.edit(bl"x"):
-      check bl"x" notin d
-      it.add bl"2"
+    d.edit(bl"x", xs): xs.add bl"2"
     check Held(d.liveVal).held == bl"{x: [1 2]}"
 
   test "nothing outside the domain can be edited":
     var l = bl"[a]"
-    expect AssertionDefect: l.edit(1): discard
+    expect AssertionDefect: l.edit(1, m): discard
     var d = bl"{a: 1}"
-    expect AssertionDefect: d.edit(bl"b"): discard
+    expect AssertionDefect: d.edit(bl"b", m): discard
     var none = None
-    expect AssertionDefect: none.edit(0): discard
+    expect AssertionDefect: none.edit(0, m): discard
 
   test "a member can't be edited to none":
     var l = bl"[a]"
-    expect AssertionDefect: l.edit(0): it = None
+    expect AssertionDefect: l.edit(0, m): m = None
 
-  test "a list can't change around a member that is out":
+  test "a frame can't change around a member that is out":
     var l = bl"[[a] [b]]"
     expect AssertionDefect:
-      l.edit(1): l.delete 0
+      l.edit(1, m): l.delete 0
+    var d = bl"{a: [1]}"
+    expect AssertionDefect:
+      d.edit(bl"a", xs): d.delete bl"a"

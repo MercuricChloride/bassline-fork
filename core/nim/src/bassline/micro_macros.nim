@@ -32,24 +32,47 @@ proc isSpread(n: Value): bool =
 
 proc trailingRest(v: Value): Sigil =
   if v.len > 0:
-    let s = v.seqVal[v.len - 1].sigilOf
+    let s = v[v.high].sigilOf
     if not s.isNil and s.kind == Rest:
       return s
 
-proc readSigils(root: var Value) =
-  proc isSigil(v: Value): bool =
-    v.kind == bSym and v.strVal.len > 1 and v.strVal[0] in SigilChars
+proc isSigil(v: Value): bool =
+  v.kind == bSym and v.strVal.len > 1 and v.strVal[0] in SigilChars
 
-  proc read(n: var Value) =
-    let (text, mark) = (n.strVal, n.mark)
-    if text[1] == text[0]:
-      # a doubled sigil spells the symbol with one
-      n.strVal = text[1 .. ^1]
-    else:
-      let kind = SigilKind(SigilChars.find(text[0]))
-      n = Bound Sigil(kind: kind, name: text[1 .. ^1], mark: mark)
+proc readSigil(n: var Value) =
+  let (text, mark) = (n.strVal, n.mark)
+  if text[1] == text[0]:
+    # a doubled sigil spells the symbol with one
+    n.strVal = text[1 .. ^1]
+  else:
+    let kind = SigilKind(SigilChars.find(text[0]))
+    n = Bound Sigil(kind: kind, name: text[1 .. ^1], mark: mark)
 
-  root.rewrite(isSigil, read)
+proc readSigils(v: var Value) =
+  case v.kind
+  of bSym:
+    if v.isSigil:
+      v.readSigil
+  of bList, bRec:
+    for i in v.low .. v.high:
+      v.edit(i, m): m.readSigils
+  of bDict:
+    var read = Dict(mark = v.mark)
+    for key, val in v.entries:
+      var (k, x) = (key, val)
+      k.readSigils
+      x.readSigils
+      doAssert k notin read or read[k] == x, "dict keys read into one hold different values"
+      read[k] = x
+    v = read
+  of bSet:
+    var read = Set(mark = v.mark)
+    for each in v:
+      var m = each
+      m.readSigils
+      read.incl m
+    v = read
+  else: discard
 
 proc nimSpelling(name: string, at: NimNode): string =
   var upper = false
@@ -75,11 +98,11 @@ proc codegen(v: Value, at: NimNode): NimNode
 
 proc codegenMembers(v: Value, at: NimNode): NimNode =
   var spreads = false
-  for m in v.members:
+  for m in v:
     spreads = spreads or m.isSpread
   if not spreads:
     result = nnkBracket.newTree
-    for m in v.members:
+    for m in v:
       result.add m.codegen(at)
     return prefix(result, "@")
   let
@@ -87,7 +110,7 @@ proc codegenMembers(v: Value, at: NimNode): NimNode =
     val = bindSym"Value"
   result = newStmtList(quote do:
     var `members`: seq[`val`])
-  for m in v.members:
+  for m in v:
     if m.isSpread:
       let
         s = m.sigilOf
@@ -125,7 +148,7 @@ proc codegen(v: Value, at: NimNode): NimNode =
     newCall(bindSym"Rec", v.codegenMembers(at), mark)
   of bDict:
     var entries = nnkBracket.newTree
-    for key, val in v.dictVal.pairs:
+    for key, val in v.entries:
       entries.add nnkTupleConstr.newTree(key.codegen(at), val.codegen(at))
     newCall(bindSym"Dict", prefix(entries, "@"), mark)
   of bSet:
@@ -163,10 +186,10 @@ macro blet*(text: string, exported: static bool = true): untyped =
   var named: seq[(Value, Value)]
   case v.kind
   of bDict:
-    for key, val in v.dictVal.pairs:
+    for key, val in v.entries:
       named.add (key, val)
   of bSet:
-    for each in v.setVal:
+    for each in v:
       named.add (each, each)
   else:
     error("blet takes a set of symbols or a dict from symbols to values", text)
@@ -186,20 +209,9 @@ macro blet*(text: string, exported: static bool = true): untyped =
 # Matching
 # ================
 
-proc slotOf(dict, key: Value): int =
-  var (lo, hi) = (0, dict.len)
-  while lo < hi:
-    let
-      mid = (lo + hi) div 2
-      order = cmp(dict.nth(mid * 2), key)
-    if order == 0:
-      return mid * 2 + 1
-    if order < 0: lo = mid + 1 else: hi = mid
-  -1
-
 proc restFrom(v: Value, start: int): seq[Value] =
   for i in start..<v.len:
-    result.add v.seqVal[i]
+    result.add v[i]
 
 type Fitting = object
   pattern: NimNode
@@ -249,26 +261,26 @@ proc fit(f: var Fitting, v: Value, at: NimNode, ignoreMark: bool) =
       op = if rest.isNil: "==" else: ">="
     f.checks.add infix(newCall(bindSym"len", at), op, newLit(width))
     for i in 0 ..< width:
-      f.fit(v.seqVal[i], newCall(bindSym"nth", at, newLit(i)), false)
+      f.fit(v[i], newCall(bindSym"[]", at, newLit(i)), false)
     if not rest.isNil:
       if rest.mark:
         error("a rest carries no mark: " & rest.spelling, f.pattern)
       f.bindTo(rest, newCall(bindSym"restFrom", at, newLit(width)))
   of bDict:
-    for key, val in v.dictVal.pairs:
+    for key, val in v.entries:
       if not key.isReified:
         error("a hole in a dict's key", f.pattern)
       let
-        slot = genSym(nskVar, "slot")
-        found = newCall(bindSym"slotOf", at, key.codegen(f.pattern))
+        slot = genSym(nskVar, "key")
+        found = key.codegen(f.pattern)
       f.slots.add slot
       f.checks.add quote do:
-        (`slot` = `found`; `slot` >= 0)
-      f.fit(val, newCall(bindSym"nth", at, slot), false)
+        (`slot` = `found`; `slot` in `at`)
+      f.fit(val, newCall(bindSym"[]", at, slot), false)
   of bSet:
     if not v.isReified:
       error("a hole in a set", f.pattern)
-    for m in v.members:
+    for m in v:
       f.checks.add newCall(bindSym"contains", at, m.codegen(f.pattern))
 
 proc readPattern(pattern: NimNode): (Value, bool) =
@@ -284,7 +296,7 @@ proc readPattern(pattern: NimNode): (Value, bool) =
     let options = values[1]
     if options.kind != bSet or options.mark:
       error("a pattern's options are a set, as {any-mark}", pattern)
-    for o in options.members:
+    for o in options:
       if o != Sym("any-mark"):
         error("matchValue has no option but any-mark", pattern)
       result[1] = true
@@ -312,7 +324,7 @@ macro matchValue*(subject: untyped, branches: varargs[untyped]): untyped =
       let (read, ignoreMark) = pattern.readPattern
       f.fit(read, subjectSym, ignoreMark)
       for slot in f.slots:
-        result.add newVarStmt(slot, newLit(0))
+        result.add newVarStmt(slot, newCall(bindSym"Value"))
       let bound = newStmtList()
       for (name, read) in f.binds:
         bound.add newLetStmt(ident(name), read)

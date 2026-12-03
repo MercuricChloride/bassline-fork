@@ -12,24 +12,25 @@ This is the Nim implementation of Bassline, and the one the model is worked out 
 
 Each kind of frame is a function over a domain. A list or record covers its indices, `0 ..< len`, with no holes. A dict covers the keys it holds, and a set covers its members, reading each member as itself. `protocols` says how a value is read: a list or record is `Indexed`, a dict or set `Associative`, and all four are `Givable`.
 
-|                      | indexed           | associative    |
-| -------------------- | ----------------- | -------------- |
-| enumerate the domain | `v.low .. v.high` | `v.keys`       |
-| test the domain      | `i in v`          | `k in v`       |
-| read                 | `v[i]`            | `v[k]`         |
-| find a value         | `v.find(x)`       | `v.findKey(x)` |
-| take out             | `v.take(i)`       | `v.take(k)`    |
-| change in place      | `v.edit(i): …`    | `v.edit(k): …` |
+|                      | indexed           | associative             |
+| -------------------- | ----------------- | ----------------------- |
+| enumerate the domain | `v.low .. v.high` | `v.keys`                |
+| walk                 | `for m in v`      | `for k, x in v.entries` |
+| test the domain      | `i in v`          | `k in v`                |
+| read                 | `v[i]`            | `v[k]`                  |
+| find a value         | `v.find(x)`       | `v.findKey(x)`          |
+| remove, giving back  | `v.delete(i)`     | `v.delete(k)`           |
+| change in place      | `v.edit(i, m): …` | `v.edit(k, m): …`       |
 
 Reading outside the domain gives `None`, and so does reading from `None`, so a read through a missing member, `v[a][0]`, gives `None`. Writing `None` into a frame, or writing to `None`, is a defect. Deleting what isn't in the domain does nothing.
 
-`take` is a delete that gives back what it removed, moved rather than copied, and `None` when nothing was there. `edit` changes a member in place: it takes the member out, runs a block on it as `it`, and puts it back however the block leaves. The block's last expression is the edit's, so a give keeps its receipt, `let receipt = room.edit(0): it.give x`. A set member edited into one the set holds is nothing new, so the set keeps the one it has. Editing outside the domain, editing to `None`, or changing a list around a member that is out is a defect. A live object claims the protocols it speaks with its own `protocols` method and implements their reads. A live indexed frame has no holes either, and is only ever given an index in its domain.
+`delete` gives back what it removed, moved rather than copied, and `None` when nothing was there. `edit` changes a member in place: it moves the member out of its place, runs a block on it, and moves it back however the block leaves. The block's last expression is the edit's, so a give keeps its receipt, `let receipt = room.edit(0, said): said.give x`. A list's or record's members and a dict's values are edited in their places, so a dict's values can be edited while its keys are walked. A set member is deleted and included again, and one edited into a member the set holds is nothing new. Editing outside the domain, editing to `None`, or changing a frame around a member that is out is a defect. A live object claims the protocols it speaks with its own `protocols` method and implements their reads. A live indexed frame has no holes either, and is only ever given an index in its domain.
 
 ## Giving
 
 Subscripting asks a value about what it already holds. `give` hands it something new, for it to take in for itself, and answers with a receipt: `None` when nothing was taken, `nil` when there is nothing more to say, or anything else as the receiver's own account of what it took and where that left it. The giver needn't understand the receipt, and giving is never a defect. A receiver handles what it doesn't know as part of taking things in, and giving to `None` does nothing.
 
-A plain frame takes things the way Clojure's `into` does. An unmarked list given is its members, given in turn, and anything else is one thing. A list or record adds what it is given, a set includes it, and a dict is given entries, as a dict, each put over what its key held.
+An unmarked list given is its members, given in turn, and anything else is one thing. A list or record adds what it is given, a set includes it, and a dict is given entries, as a dict, each put over what its key held.
 
 A live object is given the value whole and takes it as it will. Here a reader of builds takes the failures it recognises and lets the rest pass, while a plain list keeps everything said. ([example](examples/give.nim))
 
@@ -80,7 +81,7 @@ of "(row $head &rest)": echo rest.len, " more"
 else: discard
 ```
 
-`Dict` and `Set` put what they are given in order and keep one of each repeat. The text reader refuses a repeat instead. Editing a set's or dict's members in place re-sorts them, and raises when two have become equal, with the edit left in place.
+`Dict` and `Set` put what they are given in order and keep one of each repeat. The text reader refuses a repeat instead.
 
 ## Tests and benchmarks
 

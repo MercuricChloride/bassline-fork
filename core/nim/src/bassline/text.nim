@@ -116,7 +116,7 @@ proc basslineValue*(
           let
             written = es.len
             dict = Dict(es)
-          if dict.dictVal.len < written:
+          if dict.len < written:
             return judged[string, Value](repeatedKey, ctx.at(r.pos))
           succeed(dict, r.pos)
         else:
@@ -226,17 +226,18 @@ proc writeText(n: Value, dst: var string) =
   of bList, bRec, bSet:
     writeMark()
     dst.add(n.kind.openChar)
-    let hi = n.len - 1
-    for i in 0 .. hi:
-      n.nth(i).writeText(dst)
-      if i != hi:
+    var first = true
+    for each in n:
+      if not first:
         dst.add(' ')
+      first = false
+      each.writeText(dst)
     dst.add(n.kind.closeChar)
   of bDict:
     writeMark()
     dst.add(n.kind.openChar)
     var first = true
-    for key, val in n.dictVal.pairs:
+    for key, val in n.entries:
       if not first:
         dst.add(' ')
       first = false
