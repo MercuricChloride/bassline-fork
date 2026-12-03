@@ -95,6 +95,8 @@ const
     ## Kinds that can have non zero len bits
   AtomKinds* = {bNil .. bBytes}
   FrameKinds* = {bList .. bSet}
+  IndexedKinds* = {bList, bRec, bLive}
+  AssociativeKinds* = {bDict, bSet, bLive}
 
 # ================
 # Data model constants
@@ -457,6 +459,11 @@ proc isNone*(self: Value): bool =
 proc isLive*(self: Value): bool =
   self.kind == bLive
 
+proc holdsNone(els: openArray[Value]): bool =
+  for each in els:
+    if each.isNone:
+      return true
+
 proc contains*(kinds: set[Kind], val: Value): bool =
   val.kind in kinds
 
@@ -509,8 +516,8 @@ proc `[]`*(self: BDict, key: Value): lent Value =
     return self.data[i].val
 
 proc `[]=`*(self: var BDict, key: Value, val: sink Value) =
-  if isNone key or val:
-    return
+  doAssert not key.isNone, "cannot put under a none key"
+  doAssert not val.isNone, "cannot put a none value"
   let i = self.indexOf(key)
   if i == -1:
     let idx = self.data.lowerBound(key, cmp)
@@ -564,6 +571,8 @@ proc toBDict*(
   result.data.setLen(self.len)
 
   for i, e in self.mpairs:
+    doAssert not e[0].isNone, "cannot put under a none key"
+    doAssert not e[1].isNone, "cannot put a none value"
     result.data[i] = initAssoc(move e[0], move e[1])
 
   if not sorted:
@@ -612,9 +621,15 @@ proc hash*(self: BSet): Hash =
     result = result !& each.hash
   result = !$result
 
+proc `[]`*(self: BSet, key: Value): lent Value =
+  let i = self.indexOf(key)
+  if i == -1:
+    returnNothing
+  else:
+    return self.data[i]
+
 proc incl*(self: var BSet, item: sink Value) =
-  if item.isNone:
-    return
+  doAssert not item.isNone, "cannot include a none value"
   let i = self.data.lowerBound(item, cmp)
   if i < self.data.len and self.data[i] == item:
     return
@@ -643,6 +658,7 @@ proc take*(self: sink BSet): seq[Value] =
   self.data
 
 proc toBSet*(self: sink seq[Value], sorted = false, unique = false): BSet =
+  doAssert not self.holdsNone, "cannot include a none value"
   if not sorted:
     self.sort(cmp)
   if not unique:
@@ -806,6 +822,164 @@ iterator members*(v: var Value, changed: var bool): var Value =
       for each in v.setVal.data.mitems:
         yield each
   else: discard
+
+# ================
+# Indexed Protocol
+# ================
+
+proc `[]`*(self: Value, idx: int): lent Value =
+  doAssert self.kind in IndexedKinds, "cannot index value"
+  if self.isLive:
+    return self.liveVal.get(idx)
+  elif idx in 0..<self.seqVal.len:
+    return self.seqVal[idx]
+  else:
+    returnNothing
+
+proc `[]=`*(self: var Value, idx: int, val: sink Value) =
+  doAssert self.kind in IndexedKinds, "invalid pos assignment"
+  doAssert not val.isNone, "cannot set a none value"
+  if self.isLive:
+    self.liveVal.put(idx, val)
+  else:
+    doAssert idx < self.seqVal.len, "out of bounds"
+    self.seqVal[idx] = val
+
+proc insert*(self: var Value, val: sink Value, idx: int) =
+  doAssert self.kind in IndexedKinds, "invalid pos assignment"
+  doAssert not val.isNone, "cannot set a none value"
+  if self.isLive:
+    self.liveVal.insert(val, idx)
+  else:
+    doAssert idx <= self.seqVal.len, "out of bounds"
+    self.seqVal.insert(val, idx)
+
+proc delete*(self: var Value, idx: int) =
+  doAssert self.kind in IndexedKinds, "invalid delete(int)"
+  case self.kind
+  of bList:
+    self.seqVal.delete(idx)
+  of bRec:
+    doAssert self.seqVal.len > 1, "a record can't be empty"
+    self.seqVal.delete(idx)
+  of bLive:
+    self.liveVal.delete(idx)
+  else: discard
+
+proc add*(self: var Value, val: sink Value) =
+  doAssert self.kind in IndexedKinds, "invalid add"
+  doAssert not val.isNone, "cannot add a none value"
+  case self.kind
+  of bList, bRec:
+    self.seqVal.add val
+  of bLive:
+    self.liveVal.add val
+  else: discard
+
+proc low*(self: Value): int =
+  doAssert self.kind in IndexedKinds, "low of a value that isn't indexed"
+  0
+
+proc high*(self: Value): int =
+  doAssert self.kind in IndexedKinds, "high of a value that isn't indexed"
+  self.len - 1
+
+proc contains*(self: Value, idx: int): bool =
+  idx in self.low .. self.high
+
+proc find*(self, val: Value): int =
+  for i in self.low .. self.high:
+    if self[i] == val:
+      return i
+  -1
+
+# ================
+# Associative Protocol
+# ================
+
+proc contains*(self, key: Value): bool =
+  if isNone self and key:
+    return false
+  doAssert self.kind in AssociativeKinds, "contains a key in a value that isn't associative"
+  case self.kind
+  of bDict:
+    return self.dictVal.indexOf(key) != -1
+  of bSet:
+    return key in self.setVal
+  of bLive:
+    return key in self.liveVal
+  else: discard
+
+proc `[]`*(self, key: Value): lent Value =
+  doAssert self.kind in AssociativeKinds, "invalid value index"
+  if key.isNone:
+    returnNothing
+  elif self.isLive:
+    return self.liveVal.get(key)
+  elif self.kind == bDict:
+    return self.dictVal[key]
+  else:
+    return self.setVal[key]
+
+proc `[]=`*(self: var Value, key, val: sink Value) =
+  doAssert self.kind in {bDict, bLive}, "invalid value assignment"
+  doAssert not key.isNone, "cannot put under a none key"
+  doAssert not val.isNone, "cannot put a none value"
+  if self.isLive:
+    self.liveVal.put(key, val)
+  else:
+    self.dictVal[key] = val
+
+proc delete*(self: var Value, key: Value) =
+  doAssert self.kind in {bDict, bLive}, "invalid delete(Value)"
+  if key.isNone:
+    return
+  elif self.isLive:
+    self.liveVal.delete(key)
+  else:
+    self.dictVal.delete(key)
+
+iterator keys*(v: Value): lent Value =
+  doAssert v.kind in AssociativeKinds, "keys of a value that isn't associative"
+  case v.kind
+  of bDict:
+    for i in 0 ..< v.dictVal.len:
+      yield v.dictVal.data[i].key
+  of bSet:
+    for i in 0 ..< v.setVal.len:
+      yield v.setVal.data[i]
+  of bLive:
+    let each = v.liveVal.keys
+    for k in each():
+      yield k
+  else: discard
+
+proc findKey*(self, val: Value): lent Value =
+  for k in self.keys:
+    if self[k] == val:
+      return k
+  returnNothing
+
+# ================
+# Set Protocol
+# ================
+
+proc incl*(self: var Value, val: sink Value) =
+  doAssert self.kind in {bSet, bLive}, "invalid incl"
+  doAssert not val.isNone, "cannot include a none value"
+  if self.isLive:
+    self.liveVal.incl val
+  else:
+    self.setVal.incl val
+
+proc excl*(self: var Value, val: sink Value) =
+  doAssert self.kind in {bSet, bLive}, "invalid excl"
+  if val.isNone:
+    return
+  elif self.isLive:
+    self.liveVal.excl val
+  else:
+    self.setVal.excl val
 
 # ================
 # Order & hash
@@ -1352,139 +1526,6 @@ proc `~`*(self: sink Value): Value =
   self
 
 # ================
-# Indexed Protocol
-# ================
-
-proc `[]`*(self: Value, idx: int): lent Value =
-  doAssert self.kind in {bList, bRec, bLive}, "cannot index value"
-  if self.isLive:
-    return self.liveVal.get(idx)
-  elif idx in 0..<self.seqVal.len:
-    return self.seqVal[idx]
-  else:
-    returnNothing
-
-proc `[]=`*(self: var Value, idx: int, val: sink Value) =
-  doAssert self.kind in {bList, bRec, bLive}, "invalid pos assignment"
-  doAssert not val.isNone, "cannot set a none value"
-  if self.isLive:
-    self.liveVal.put(idx, val)
-  else:
-    doAssert idx < self.seqVal.len, "out of bounds"
-    self.seqVal[idx] = val
-
-proc insert*(self: var Value, val: sink Value, idx: int) =
-  doAssert self.kind in {bList, bRec, bLive}, "invalid pos assignment"
-  doAssert not val.isNone, "cannot set a none value"
-  if self.isLive:
-    self.liveVal.insert(val, idx)
-  else:
-    doAssert idx <= self.seqVal.len, "out of bounds"
-    self.seqVal.insert(val, idx)
-
-proc delete*(self: var Value, idx: int) =
-  doAssert self.kind in {bList, bRec, bLive}, "invalid delete(int)"
-  case self.kind
-  of bList, bRec:
-    self.seqVal.delete(idx)
-  of bLive:
-    self.liveVal.delete(idx)
-  else: discard
-
-proc add*(self: var Value, val: sink Value) =
-  doAssert self.kind in {bList, bRec, bLive}, "invalid add"
-  if val.isNone:
-    return
-  case self.kind
-  of bList, bRec:
-    self.seqVal.add val
-  of bLive:
-    self.liveVal.add val
-  else: discard
-
-# ================
-# Associative Protocol
-# ================
-
-proc contains*(self, key: Value): bool =
-  if isNone self or key:
-    return false
-  doAssert self.kind in FrameKinds or self.isLive, "invalid contains"
-  case self.kind
-  of bList, bRec:
-    return key in self.seqVal
-  of bDict:
-    return self.dictVal.indexOf(key) != -1
-  of bSet:
-    return key in self.setVal
-  of bLive:
-    return key in self.liveVal
-  else: discard
-
-proc `[]`*(self, key: Value): lent Value =
-  doAssert self.kind in {bDict, bLive}, "invalid value index"
-  if key.isNone:
-    returnNothing
-  elif self.isLive:
-    return self.liveVal.get(key)
-  else:
-    return self.dictVal[key]
-
-proc `[]=`*(self: var Value, key, val: sink Value) =
-  doAssert self.kind in {bDict, bLive}, "invalid value assignment"
-  if isNone key or val:
-    return
-  elif self.isLive:
-    self.liveVal.put(key, val)
-  else:
-    self.dictVal[key] = val
-
-proc delete*(self: var Value, key: Value) =
-  doAssert self.kind in {bDict, bLive}, "invalid delete(Value)"
-  if key.isNone:
-    return
-  elif self.isLive:
-    self.liveVal.delete(key)
-  else:
-    self.dictVal.delete(key)
-
-iterator keys*(v: Value): lent Value =
-  case v.kind
-  of bDict:
-    for i in 0 ..< v.dictVal.len:
-      yield v.dictVal.data[i].key
-  of bSet:
-    for i in 0 ..< v.setVal.len:
-      yield v.setVal.data[i]
-  of bLive:
-    let each = v.liveVal.keys
-    for k in each():
-      yield k
-  else: discard
-
-# ================
-# Set Protocol
-# ================
-
-proc incl*(self: var Value, val: sink Value) =
-  doAssert self.kind in {bSet, bLive}, "invalid incl"
-  if val.isNone:
-    return
-  elif self.isLive:
-    self.liveVal.incl val
-  else:
-    self.setVal.incl val
-
-proc excl*(self: var Value, val: sink Value) =
-  doAssert self.kind in {bSet, bLive}, "invalid excl"
-  if val.isNone:
-    return
-  elif self.isLive:
-    self.liveVal.excl val
-  else:
-    self.setVal.excl val
-
-# ================
 # Constructors
 # ================
 
@@ -1516,10 +1557,12 @@ proc Bytes*(s: sink string, mark = false): Value =
   Value(kind: bBytes, mark: mark, strVal: s)
 
 proc List*(els: sink seq[Value] = @[], mark = false): Value =
+  doAssert not els.holdsNone, "cannot add a none value"
   Value(kind: bList, mark: mark, seqVal: els)
 
 proc Rec*(els: sink seq[Value], mark = false): Value =
   doAssert els.len > 0, "record missing head"
+  doAssert not els.holdsNone, "cannot add a none value"
   Value(kind: bRec, mark: mark, seqVal: els)
 
 proc Dict*(els: sink seq[(Value, Value)] = @[],

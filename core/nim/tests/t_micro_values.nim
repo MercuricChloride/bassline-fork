@@ -62,6 +62,10 @@ suite "live values":
     check $folder == $folder.reified
     check Value.parse($folder) == folder.reified
 
+  test "a value reads back from what it prints":
+    for v in [bl"{a: 1 b: 2 c: 3}", bl"{}", bl"!{a: [1 2] b: {c d}}", bl"(x [a b] {c} {d: e})"]:
+      check Value.parse($v) == v
+
   test "a value is written once it is reified, and reads back the same":
     let folder = Bound Folder(files: @[a, b])
     var refused: string

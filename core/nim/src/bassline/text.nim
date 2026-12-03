@@ -235,14 +235,14 @@ proc writeText(n: Value, dst: var string) =
   of bDict:
     writeMark()
     dst.add(n.kind.openChar)
-    let hi = n.len - 1
-    for i in 0 .. hi:
-      n.nth(i).writeText(dst)
-      if i != hi:
-        if i mod 2 == 0:
-          dst.add(": ")
-        else:
-          dst.add(" ")
+    var first = true
+    for key, val in n.dictVal.pairs:
+      if not first:
+        dst.add(' ')
+      first = false
+      key.writeText(dst)
+      dst.add(": ")
+      val.writeText(dst)
     if n.len == 0:
       dst.add(':')
     dst.add(n.kind.closeChar)
