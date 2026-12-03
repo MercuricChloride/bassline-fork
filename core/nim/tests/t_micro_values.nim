@@ -8,9 +8,14 @@ type
   Folder = ref object of Live
     files: seq[File]
 
+  Blank = ref object of Live
+
 method reified(self: File): Value =
   let path = Text(self.path)
   bl"!(file $path)"
+
+method reified(self: Blank): Value =
+  None
 
 method reified(self: Folder): Value =
   let files = self.files.mapIt(Bound it)
@@ -75,6 +80,12 @@ suite "live values":
     folder.reified.write(bytes)
     var reader = initReader()
     check reader.readOne(bytes) == folder.reified
+
+  test "a live value that doesn't say what it stands for can't be reified":
+    expect AssertionDefect: discard (Bound Live()).reified
+
+  test "a live value can't stand for none":
+    expect AssertionDefect: discard List(@[Bound Blank()]).reified
 
   test "cannot mark none":
     var n = None

@@ -84,6 +84,11 @@ type
     DepthOverLimit
     TopLevelEnd
 
+  ValueProtocol* {.pure.} = enum
+    Indexed
+    Associative
+    Givable
+
 # ================
 # Kinds
 # ================
@@ -684,14 +689,25 @@ proc `mark=`*(self: var Value, m: bool) =
 {.push sideEffect.}
 
 method reified*(self: Live): Value {.base.} =
-  discard
+  raiseAssert "reified not implemented"
+
+method protocols*(self: Live): set[ValueProtocol] {.base.} =
+  {}
+
+# A live object that claims a protocol implements its reads. One that
+# doesn't is read as if it held nothing.
+template unclaimed(self: Live, protocol: ValueProtocol, name: string) =
+  if protocol in self.protocols:
+    raiseAssert "claims " & $protocol & " but doesn't implement " & name
 
 # Indexed Protocol
 
 method len*(self: Live): int {.base.} =
+  self.unclaimed(Indexed, "len")
   -1
 
 method get*(self: Live, idx: Natural): lent Value {.base.} =
+  self.unclaimed(Indexed, "get")
   returnNothing
 
 method put*(self: Live, idx: Natural, val: sink Value) {.base.} =
@@ -703,12 +719,16 @@ method insert*(self: Live, val: sink Value, idx: Natural) {.base.} =
 method delete*(self: Live, idx: Natural) {.base.} =
   raiseAssert "delete(self: Live, idx: int) not implemented"
 
+method take*(self: Live, idx: Natural): Value {.base.} =
+  raiseAssert "take(self: Live, idx: Natural) not implemented"
+
 method add*(self: Live, val: sink Value) {.base.} =
   raiseAssert "add(self: Live, val: sink Value)"
 
 # Associative Protocol
 
 method get*(self: Live, key: Value): lent Value {.base.} =
+  self.unclaimed(Associative, "get")
   returnNothing
 
 method put*(self: Live, key, val: sink Value) {.base.} =
@@ -717,13 +737,18 @@ method put*(self: Live, key, val: sink Value) {.base.} =
 method delete*(self: Live, key: Value) {.base.} =
   raiseAssert "delete(self: Live, key: Value) not implemented"
 
+method take*(self: Live, key: Value): Value {.base.} =
+  raiseAssert "take(self: Live, key: Value) not implemented"
+
 method keys*(self: Live): (iterator(): lent Value {.raises: [], gcSafe.}) {.base.} =
+  self.unclaimed(Associative, "keys")
   iterator(): lent Value = discard
 
-# Set protocol
-
 method contains*(self: Live, val: Value): bool {.base.} =
+  self.unclaimed(Associative, "contains")
   false
+
+# Set protocol
 
 method incl*(self: Live, val: sink Value) {.base.} =
   raiseAssert "incl(self: Live, val: sink Value) not implemented"
@@ -731,7 +756,23 @@ method incl*(self: Live, val: sink Value) {.base.} =
 method excl*(self: Live, val: Value) {.base.} =
   raiseAssert "excl(self: Live, val: Value) not implemented"
 
+# Give protocol
+
+method give*(self: Live, val: sink Value): Value {.base.} =
+  self.unclaimed(Givable, "give")
+
 {.pop.}
+
+proc protocols*(self: Value): set[ValueProtocol] =
+  if self.isLive:
+    when nimvm: {}
+    else: self.liveVal.protocols
+  elif self.kind in IndexedKinds:
+    {Indexed, Givable}
+  elif self.kind in AssociativeKinds:
+    {Associative, Givable}
+  else:
+    {}
 
 # ================
 # Frame Access
@@ -827,35 +868,52 @@ iterator members*(v: var Value, changed: var bool): var Value =
 # Indexed Protocol
 # ================
 
+proc low*(self: Value): int =
+  doAssert self.isNone or Indexed in self.protocols, "low of a value that isn't indexed"
+  0
+
+proc high*(self: Value): int =
+  doAssert self.isNone or Indexed in self.protocols, "high of a value that isn't indexed"
+  self.len - 1
+
+proc contains*(self: Value, idx: int): bool =
+  idx in self.low .. self.high
+
+# A live frame's methods are only given an index in its domain, or at its
+# end for insert, so they take a Natural and never check one themselves.
+
 proc `[]`*(self: Value, idx: int): lent Value =
-  doAssert self.kind in IndexedKinds, "cannot index value"
-  if self.isLive:
-    return self.liveVal.get(idx)
-  elif idx in 0..<self.seqVal.len:
-    return self.seqVal[idx]
-  else:
+  doAssert self.isNone or Indexed in self.protocols, "cannot index value"
+  if idx notin self:
     returnNothing
+  elif self.isLive:
+    result = self.liveVal.get(idx)
+    doAssert not result.isNone, "a live indexed frame has a hole"
+  else:
+    return self.seqVal[idx]
 
 proc `[]=`*(self: var Value, idx: int, val: sink Value) =
-  doAssert self.kind in IndexedKinds, "invalid pos assignment"
+  doAssert Indexed in self.protocols, "invalid pos assignment"
   doAssert not val.isNone, "cannot set a none value"
+  doAssert idx in self, "out of bounds"
   if self.isLive:
     self.liveVal.put(idx, val)
   else:
-    doAssert idx < self.seqVal.len, "out of bounds"
     self.seqVal[idx] = val
 
 proc insert*(self: var Value, val: sink Value, idx: int) =
-  doAssert self.kind in IndexedKinds, "invalid pos assignment"
+  doAssert Indexed in self.protocols, "invalid pos assignment"
   doAssert not val.isNone, "cannot set a none value"
+  doAssert idx in 0 .. self.len, "out of bounds"
   if self.isLive:
     self.liveVal.insert(val, idx)
   else:
-    doAssert idx <= self.seqVal.len, "out of bounds"
     self.seqVal.insert(val, idx)
 
 proc delete*(self: var Value, idx: int) =
-  doAssert self.kind in IndexedKinds, "invalid delete(int)"
+  doAssert Indexed in self.protocols, "invalid delete(int)"
+  if idx notin self:
+    return
   case self.kind
   of bList:
     self.seqVal.delete(idx)
@@ -866,8 +924,21 @@ proc delete*(self: var Value, idx: int) =
     self.liveVal.delete(idx)
   else: discard
 
+proc take*(self: var Value, idx: int): Value =
+  doAssert Indexed in self.protocols, "invalid take(int)"
+  if idx notin self:
+    return
+  case self.kind
+  of bList, bRec:
+    doAssert self.kind == bList or self.seqVal.len > 1, "a record can't be empty"
+    result = move self.seqVal[idx]
+    self.seqVal.delete(idx)
+  of bLive:
+    result = self.liveVal.take(idx)
+  else: discard
+
 proc add*(self: var Value, val: sink Value) =
-  doAssert self.kind in IndexedKinds, "invalid add"
+  doAssert Indexed in self.protocols, "invalid add"
   doAssert not val.isNone, "cannot add a none value"
   case self.kind
   of bList, bRec:
@@ -875,17 +946,6 @@ proc add*(self: var Value, val: sink Value) =
   of bLive:
     self.liveVal.add val
   else: discard
-
-proc low*(self: Value): int =
-  doAssert self.kind in IndexedKinds, "low of a value that isn't indexed"
-  0
-
-proc high*(self: Value): int =
-  doAssert self.kind in IndexedKinds, "high of a value that isn't indexed"
-  self.len - 1
-
-proc contains*(self: Value, idx: int): bool =
-  idx in self.low .. self.high
 
 proc find*(self, val: Value): int =
   for i in self.low .. self.high:
@@ -900,7 +960,7 @@ proc find*(self, val: Value): int =
 proc contains*(self, key: Value): bool =
   if isNone self and key:
     return false
-  doAssert self.kind in AssociativeKinds, "contains a key in a value that isn't associative"
+  doAssert Associative in self.protocols, "contains a key in a value that isn't associative"
   case self.kind
   of bDict:
     return self.dictVal.indexOf(key) != -1
@@ -911,8 +971,8 @@ proc contains*(self, key: Value): bool =
   else: discard
 
 proc `[]`*(self, key: Value): lent Value =
-  doAssert self.kind in AssociativeKinds, "invalid value index"
-  if key.isNone:
+  doAssert self.isNone or Associative in self.protocols, "invalid value index"
+  if isNone self and key:
     returnNothing
   elif self.isLive:
     return self.liveVal.get(key)
@@ -922,7 +982,8 @@ proc `[]`*(self, key: Value): lent Value =
     return self.setVal[key]
 
 proc `[]=`*(self: var Value, key, val: sink Value) =
-  doAssert self.kind in {bDict, bLive}, "invalid value assignment"
+  doAssert self.kind == bDict or self.isLive and Associative in self.protocols,
+    "invalid value assignment"
   doAssert not key.isNone, "cannot put under a none key"
   doAssert not val.isNone, "cannot put a none value"
   if self.isLive:
@@ -931,7 +992,8 @@ proc `[]=`*(self: var Value, key, val: sink Value) =
     self.dictVal[key] = val
 
 proc delete*(self: var Value, key: Value) =
-  doAssert self.kind in {bDict, bLive}, "invalid delete(Value)"
+  doAssert self.kind == bDict or self.isLive and Associative in self.protocols,
+    "invalid delete(Value)"
   if key.isNone:
     return
   elif self.isLive:
@@ -939,8 +1001,25 @@ proc delete*(self: var Value, key: Value) =
   else:
     self.dictVal.delete(key)
 
+proc take*(self: var Value, key: Value): Value =
+  doAssert Associative in self.protocols, "invalid take(Value)"
+  if key notin self:
+    return
+  case self.kind
+  of bDict:
+    let i = self.dictVal.indexOf(key)
+    result = move self.dictVal.data[i].val
+    self.dictVal.data.delete(i)
+  of bSet:
+    let i = self.setVal.indexOf(key)
+    result = move self.setVal.data[i]
+    self.setVal.data.delete(i)
+  of bLive:
+    result = self.liveVal.take(key)
+  else: discard
+
 iterator keys*(v: Value): lent Value =
-  doAssert v.kind in AssociativeKinds, "keys of a value that isn't associative"
+  doAssert v.isNone or Associative in v.protocols, "keys of a value that isn't associative"
   case v.kind
   of bDict:
     for i in 0 ..< v.dictVal.len:
@@ -965,7 +1044,7 @@ proc findKey*(self, val: Value): lent Value =
 # ================
 
 proc incl*(self: var Value, val: sink Value) =
-  doAssert self.kind in {bSet, bLive}, "invalid incl"
+  doAssert self.kind == bSet or self.isLive and Associative in self.protocols, "invalid incl"
   doAssert not val.isNone, "cannot include a none value"
   if self.isLive:
     self.liveVal.incl val
@@ -973,13 +1052,113 @@ proc incl*(self: var Value, val: sink Value) =
     self.setVal.incl val
 
 proc excl*(self: var Value, val: sink Value) =
-  doAssert self.kind in {bSet, bLive}, "invalid excl"
+  doAssert self.kind == bSet or self.isLive and Associative in self.protocols, "invalid excl"
   if val.isNone:
     return
   elif self.isLive:
     self.liveVal.excl val
   else:
     self.setVal.excl val
+
+# ================
+# Editing
+# ================
+
+# While an edit's body runs its member is out. A list or record holds None
+# in the member's slot, so positions stay put, a dict holds None under its
+# key, and a set doesn't hold it. A live frame gives the member up with
+# take, and has it back through insert or put. A live indexed frame has no
+# holes to hold its place, so the members after it close up while it is out.
+
+proc lend(self: var Value, idx: int): Value =
+  doAssert Indexed in self.protocols, "invalid edit(int)"
+  doAssert idx in self, "nothing to edit at the index"
+  if self.isLive:
+    self.liveVal.take(idx)
+  else:
+    move self.seqVal[idx]
+
+proc restore(self: var Value, idx: int, it: sink Value) =
+  doAssert not it.isNone, "a member was edited to none"
+  if self.isLive:
+    doAssert idx in 0 .. self.len, "the value changed while a member was out"
+    self.liveVal.insert(it, idx)
+  else:
+    doAssert idx in self and self.seqVal[idx].isNone,
+      "the value changed while a member was out"
+    self.seqVal[idx] = it
+
+proc lend(self: var Value, key: Value): Value =
+  doAssert Associative in self.protocols, "invalid edit(Value)"
+  doAssert key in self, "nothing to edit under the key"
+  case self.kind
+  of bDict:
+    move self.dictVal.data[self.dictVal.indexOf(key)].val
+  of bSet:
+    self.take(key)
+  else:
+    self.liveVal.take(key)
+
+# A set member edited into one the set holds is nothing new, so the set
+# keeps the one it has. A dict's value goes back under its key whatever the
+# body did.
+proc restore(self: var Value, key: Value, it: sink Value) =
+  doAssert not it.isNone, "a member was edited to none"
+  case self.kind
+  of bDict:
+    self.dictVal[key] = it
+  of bSet:
+    self.setVal.incl it
+  else:
+    self.liveVal.put(key, it)
+
+template edit*(self: var Value, at: int | Value, body: untyped): untyped =
+  block:
+    let key = at
+    var it {.inject.} = self.lend(key)
+    try:
+      body
+    finally:
+      self.restore(key, move it)
+
+# ================
+# Give Protocol
+# ================
+
+proc giveOne(self: var Value, val: sink Value): Value =
+  case self.kind
+  of bList, bRec:
+    self.seqVal.add val
+    result = Value(kind: bNil)
+  of bSet:
+    self.setVal.incl val
+    result = Value(kind: bNil)
+  of bDict:
+    # an entry has no form of its own but a dict, so a dict is given its
+    # entries, each put over what the key held
+    if val.kind == bDict and not val.mark and val.dictVal.len > 0:
+      var entries = val
+      for each in entries.dictVal.data.mitems:
+        self.dictVal[move each.key] = move each.val
+      result = Value(kind: bNil)
+  else:
+    discard
+
+# The receipt is nil when there is nothing more to say, and None when nothing
+# was taken. An unmarked list given to a plain frame is its members given in
+# turn, and anything else is given whole. A live object is given val whole.
+proc give*(self: var Value, val: sink Value): Value {.discardable.} =
+  if self.isLive:
+    return self.liveVal.give(val)
+  if Givable notin self.protocols or val.isNone:
+    return
+  if val.kind == bList and not val.mark:
+    var batch = val
+    for each in batch.seqVal.mitems:
+      if not self.giveOne(move each).isNone:
+        result = Value(kind: bNil)
+  else:
+    result = self.giveOne(val)
 
 # ================
 # Order & hash
@@ -1057,6 +1236,7 @@ proc isReified*(self: Value): bool =
 proc reify*(self: var Value, deep = false): bool {.discardable.} =
   if self.kind == bLive:
     self = self.liveVal.reified
+    doAssert not self.isNone, "a live value reified to none"
     if deep:
       self.reify(deep)
     return true
@@ -1535,9 +1715,6 @@ template None*: Value =
 template null*: Value =
   Value(kind: bNil)
 
-template null*(m: bool): Value =
-  Value(kind: bNil, mark: m)
-
 proc Num*(n: SomeInteger, mark = false): Value =
   Value(kind: bNum, mark: mark, numVal: initNum(n))
 
@@ -1597,6 +1774,7 @@ proc rewrite*(self: var Value,
               f: proc(n: var Value) {.raises: [], gcsafe.}): bool {.discardable.} =
   if p(self):
     f(self)
+    doAssert not self.isNone, "rewrote a value to none"
     return true
   for each in self.members(result):
     if each.rewrite(p,f):

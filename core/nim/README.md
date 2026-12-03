@@ -4,69 +4,74 @@ This is the Nim implementation of Bassline, and the one the model is worked out 
 
 ## Modules
 
-- [`micro.nim`](src/bassline/micro.nim) is values and the nodes a running program holds. A `Value` is one of the nine kinds with its mark. A `Node` is `Plain` (a value) or `Bound` (a `Live` host object), and a frame's members are nodes, so a live object can stand anywhere a value can. A live object says what value it stands for through `reified`. `reify` replaces each live node it reaches through plain ones, leaving the live nodes inside what those stand for, and `reified` goes all the way. Integers are `BNum`, an `int` when it fits and a big integer when it doesn't. Dicts and sets are sorted sequences. The reader reads CE in pieces (`initReader`, `readCE`, `readEach`, `readAll`, `starved`), and `write` writes CE into any `Enc`, a string among them. A live node is refused by the writer, so a node is reified before it crosses an edge. `MaxDepth` and `MaxValueBytes` cap what the reader takes.
+- [`micro.nim`](src/bassline/micro.nim) is values. A `Value` is one of the nine kinds with its mark, `None`, which says nothing is known, or a live host object (`Live`), so a live object can stand anywhere a value can. Neither `None` nor a live value carries a mark. A live object says what value it stands for through `reified`. `reify` replaces each live value it reaches through plain ones, leaving the live values inside what those stand for, and `reified` goes all the way. Frames are read and written through protocols, which a live object can speak too, and anything that speaks the give protocol can be given values. Integers are `BNum`, an `int` when it fits and a big integer when it doesn't. Dicts and sets are sorted sequences. The reader reads CE in pieces (`initReader`, `readCE`, `readEach`, `readAll`, `starved`), and `write` writes CE into any `Enc`, a string among them. A live value is refused by the writer, so a value is reified before it crosses an edge. `MaxDepth` and `MaxValueBytes` cap what the reader takes.
 - [`text.nim`](src/bassline/text.nim) is the textual syntax: `Value.parse` for one value, `Value.parseMany` for a document, and `$` to print. The parsers it builds from (`basslineValue`, `basslineParser`, `basslineDocument`) take extensions tried before a symbol, for a dialect with words of its own.
 - [`micro_macros.nim`](src/bassline/micro_macros.nim) is values written in Nim: `bl`, `blet` and `matchValue`.
-- [`tracks.nim`](src/bassline/tracks.nim) is local working memory and the monitors that follow it.
-- [`monitors.nim`](src/bassline/monitors.nim) is monitors most programs want. `Printer(to: FILE)` writes each change to a track after it joins as a value, `(added I N)` or `(revised I WAS NOW)`, WAS and NOW in the track's own written form, `(present N)` or `Absent`. `Relay(into: TRACK)` offers to TRACK what the track it watches holds when it joins, then each addition, and no revision, since a revision is the holder's own. Relaying into a track whose `keeps` takes less filters what is relayed.
 
-## Keeping and reading
+## Frames
 
-Offer a node with `track.add(node)`. If `keeps` admits it, that call places the occurrence in a slot. A reader can come along later and inspect the slots or call a query defined on the track. Equal values can occupy separate slots. Slots are never renumbered and the track only grows, so a position names the same slot for as long as the track lives. What the slot holds can change by revision.
+Each kind of frame is a function over a domain. A list or record covers its indices, `0 ..< len`, with no holes. A dict covers the keys it holds, and a set covers its members, reading each member as itself. `protocols` says how a value is read: a list or record is `Indexed`, a dict or set `Associative`, and all four are `Givable`.
 
-Attach a monitor when a reader also needs changes, with `monitor.track = room` or `room.up(monitor)`. Its `joined` method can inspect retained entries. It hears each admitted occurrence through `added`. An `add` during a write returns `Staged`. The track checks `keeps` when the contribution reaches its turn, after the current change has reached its monitors. An immediate `add` returns `Kept` or `Ignored`. Writes can be grouped into one turn with `room.turn: …`: each lands as it is made, and the track and its monitors hear `ended` once the turn closes, so a monitor can batch what it does per change. An `add` or a revision outside a turn is a turn of its own. A turn groups writes and takes nothing back: each write is committed as it lands, so a body that raises leaves what landed, and the turn still ends. Only a revision's own draft is discarded when it raises. A hook that raises doesn't stop `ended` from being heard, and when the body raised too, the writer receives the body's error. A track hears its own writes through `keeps`, `added` and `revised` before any monitor does, so a track written as a subtype can keep an index its queries read. [Monitor example](examples/track.nim)
+|                      | indexed           | associative    |
+| -------------------- | ----------------- | -------------- |
+| enumerate the domain | `v.low .. v.high` | `v.keys`       |
+| test the domain      | `i in v`          | `k in v`       |
+| read                 | `v[i]`            | `v[k]`         |
+| find a value         | `v.find(x)`       | `v.findKey(x)` |
+| take out             | `v.take(i)`       | `v.take(k)`    |
+| change in place      | `v.edit(i): …`    | `v.edit(k): …` |
 
-Whoever holds a track can revise what it holds, as a step of its own. `revise` takes a draft over the committed slots, where `it[i] = node` replaces a slot and `it.delete(i)` leaves it vacant. Nothing is moved or appended this way, and a revision isn't asked of `keeps`. A revision during another write raises.
+Reading outside the domain gives `None`, and so does reading from `None`, so a read through a missing member, `v[a][0]`, gives `None`. Writing `None` into a frame, or writing to `None`, is a defect. Deleting what isn't in the domain does nothing.
 
-## Materializing a dialect
+`take` is a delete that gives back what it removed, moved rather than copied, and `None` when nothing was there. `edit` changes a member in place: it takes the member out, runs a block on it as `it`, and puts it back however the block leaves. The block's last expression is the edit's, so a give keeps its receipt, `let receipt = room.edit(0): it.give x`. A set member edited into one the set holds is nothing new, so the set keeps the one it has. Editing outside the domain, editing to `None`, or changing a list around a member that is out is a defect. A live object claims the protocols it speaks with its own `protocols` method and implements their reads. A live indexed frame has no holes either, and is only ever given an index in its domain.
 
-A node can hold a value or a live Nim object. Here a dialect reader recognises a three-member build record and makes its target available to Nim code. This one reifies to the record it was bound from, a choice the dialect makes: a live object can reify in any shape, and other forms could bind to it as well.
+## Giving
+
+Subscripting asks a value about what it already holds. `give` hands it something new, for it to take in for itself, and answers with a receipt: `None` when nothing was taken, `nil` when there is nothing more to say, or anything else as the receiver's own account of what it took and where that left it. The giver needn't understand the receipt, and giving is never a defect. A receiver handles what it doesn't know as part of taking things in, and giving to `None` does nothing.
+
+A plain frame takes things the way Clojure's `into` does. An unmarked list given is its members, given in turn, and anything else is one thing. A list or record adds what it is given, a set includes it, and a dict is given entries, as a dict, each put over what its key held.
+
+A live object is given the value whole and takes it as it will. Here a reader of builds takes the failures it recognises and lets the rest pass, while a plain list keeps everything said. ([example](examples/give.nim))
 
 ```nim
-import std/sequtils
-import bassline
+type Failures = ref object of Live
+  targets: Value
 
-type Build = ref object of Live
-  form, target: Node
+method protocols(f: Failures): set[ValueProtocol] = {Givable}
 
-method reified(b: Build): Value = b.form.toValue
+method reified(f: Failures): Value = f.targets
 
-proc readBuild(n: Node): Node =
-  matchValue n:
-  of "(build $target $_)": Build(form: n, target: target).toNode
-  else: n
+method give(f: Failures, val: sink Value): Value =
+  matchValue val:
+  of "(build $target failed)":
+    f.targets.incl target
+    bl"(failing $target)"
+  else:
+    None
 
-iterator builds(room: Track): Build =
-  for i in 0 ..< room.len:
-    case room[i]
-    of Present(n):
-      if n.isBound and n.asLive of Build:
-        yield Build(n.asLive)
-    of Absent: discard
+var
+  room = bl"[]"
+  failures = Bound Failures(targets: bl"{}")
 
-let room = Track()
-let report = bl"(build 433 failed)"
-room.add report
-room.reviseIt:
-  case it[0]
-  of Present(n): it[0] = readBuild(n)
-  of Absent: discard
+for said in [bl"(build 433 failed)", bl"(deploy 12 done)"]:
+  room.give said
+  failures.give said
 
-let held = toSeq(room.builds)
-doAssert held.len == 1
-doAssert held[0].target == bl"433"
-doAssert held[0].reified.toNode == report
+doAssert room == bl"[(build 433 failed) (deploy 12 done)]"
+doAssert failures.give(bl"(build 434 failed)") == bl"(failing 434)"
+doAssert failures.give(bl"(deploy 13 done)").isNone
+doAssert failures.reified == bl"{433 434}"
 ```
 
-Inside `reviseIt`, the draft sees earlier edits in the block and the track still exposes its committed entries. A successful revision with changes calls `revised` once. Each swap carries the slot and its previous entry, and the monitor can read the current entry from the track. A draft that raises discards its edits and any additions staged during the block. A hook that raises after commit leaves the change in place. The writer receives the first hook error after the remaining monitors and queued additions have had their turn.
+A receiver that others want to follow holds the receivers it gives what it took to. A receiver that answers `None` to everything, such as a closed connection, can be dropped by whoever gives to it, as a decision of its own.
 
 ## Values in Nim
 
-`bl"…"` reads the textual syntax at compile time and builds the node it spells. `$name` splices a node bound in Nim, `$name!` marks it, and `@names` spreads a sequence of nodes into the list, record or set it stands in. A name is spelled as in bassline, so `$first-one` is `firstOne`, and `$p.x` is a field. A doubled sigil spells the symbol with one, so `$$x` is the symbol `$x`.
+`bl"…"` reads the textual syntax at compile time and builds the value it spells. `$name` splices a value bound in Nim, `$name!` marks it, and `@names` spreads a sequence of values into the list, record or set it stands in. A name is spelled as in bassline, so `$first-one` is `firstOne`, and `$p.x` is a field. A doubled sigil spells the symbol with one, so `$$x` is the symbol `$x`.
 
 `blet` names values. A set of symbols names each symbol, so `blet "{ping serve-tcp}"` binds `ping` and `serveTcp`, and a dict names each value by its key.
 
-`matchValue` tries `of "PATTERN":` branches in turn, among `elif` and `else`, and runs the first that fits with its holes bound. A list or record fits one of its kind, mark and length, or at least that length when it ends in a rest `&name`, bound as the members after. A dict or set fits one of its mark holding what it names. An atom fits an equal one. `$name!` fits only a marked value, `$_` and `&_` fit anything and bind nothing, and a live node fits only a hole. A pattern followed by `{any-mark}` fits its value whatever the value's mark. A branch naming a Nim value, `of ping:`, fits a subject equal to it.
+`matchValue` tries `of "PATTERN":` branches in turn, among `elif` and `else`, and runs the first that fits with its holes bound. A list or record fits one of its kind, mark and length, or at least that length when it ends in a rest `&name`, bound as the members after. A dict or set fits one of its mark holding what it names. An atom fits an equal one. `$name!` fits only a marked value, `$_` and `&_` fit anything and bind nothing, and a live value fits only a hole. A pattern followed by `{any-mark}` fits its value whatever the value's mark. A branch naming a Nim value, `of ping:`, fits a subject equal to it.
 
 ```nim
 matchValue entry:
@@ -82,9 +87,9 @@ else: discard
 ```sh
 nim c -r tests/tcorpus.nim          # the shared corpus, every case head
 nim c -r tests/t_micro_macros.nim   # bl, blet, matchValue
-nim c -r tests/t_micro_values.nim   # live nodes, reify, writing
-nim c -r tests/ttracks.nim          # tracks, monitors and turns
-nim c -r tests/tmonitors.nim        # printing and relaying
+nim c -r tests/t_micro_values.nim   # live values, reify, writing
+nim c -r tests/t_micro_frames.nim   # protocols, frames read over their domains, taking and editing
+nim c -r tests/t_micro_give.nim     # giving to frames and live objects, receipts
 nim c -r -d:release bench/codec.nim [FILE.blb]   # round trips checked, then decode, encode and print timed
 ```
 

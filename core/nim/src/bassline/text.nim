@@ -68,7 +68,7 @@ proc basslineValue*(
       .flatten("number")
       .where(n => n != "-0", "a number")
       .map(n => Num(n.replace("_", ""), false))
-    nilTok = (str("nil") & ends).map(_ => null())
+    nilTok = (str("nil") & ends).map(_ => null)
     text = quoted('"').map((s: sink string) => Text(s, false))
     quotedSymbol = quoted('\'').map((s: sink string) => Sym(s, false))
     bare = noneOf(Delims, "symbol character").plus.flatten("symbol")

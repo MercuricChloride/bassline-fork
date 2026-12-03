@@ -19,7 +19,7 @@ proc maybeBind*(self: Binding, val: sink Value) =
     self.bound = true
 
 proc newBinding*(key: sink Value): Binding =
-  Binding(key: key, val: null())
+  Binding(key: key, val: null)
 
 proc setBindings(self: var Value): bool {.discardable.} =
   if self.kind != bSet: return
