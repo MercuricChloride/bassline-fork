@@ -2,10 +2,10 @@
 This file implements everything required for a EXTRA minimal bassline
 implementation with a few additional bits of sugar for ergonomics.
 
-We use the convention of strings for binary data, even though
-a seq[byte] would be more semantically appropriate. However
-the nim stdlib uses string for often for binary data so I just decided
-to keep it as they had it to prevent casting / needless copying.
+We use the convention of strings for binary data, even though a
+seq[byte] would be more semantically appropriate. The nim stdlib uses
+string often for binary data so I just decided to keep it as they had
+it to prevent casting / needless copying.
 
 This may change in the future, but for now this is how it's done.
 ]##
@@ -111,15 +111,17 @@ var nothingVar {.threadvar.}: Value
 var nothingVM {.compileTime.}: Value
   ## the VM can't read a threadvar, so macros borrow this one
 
-template returnNothing =
+template returnNothing* =
   # a lent result can't borrow from a `when nimvm` expression, only from
   # a return in each branch. Nothing writes either singleton, so reading
   # one has no side effect, and the VM has no threads to be unsafe across
   when nimvm:
     {.cast(noSideEffect), cast(gcsafe).}:
+      bind nothingVm
       return nothingVM
   else:
     {.cast(noSideEffect).}:
+      bind nothingVar
       return nothingVar
 
 # ================
@@ -458,6 +460,9 @@ proc isLive*(self: Value): bool =
 proc contains*(kinds: set[Kind], val: Value): bool =
   val.kind in kinds
 
+proc contains*(kind: Kind, val: Value): bool =
+  val.kind == kind
+
 template `or`*(a,b: Value): Value =
   block:
     let lhs = a
@@ -670,13 +675,16 @@ method reified*(self: Live): Value {.base.} =
 method len*(self: Live): int {.base.} =
   -1
 
-method get*(self: Live, idx: int): lent Value {.base.} =
+method get*(self: Live, idx: Natural): lent Value {.base.} =
   returnNothing
 
-method put*(self: Live, idx: int, val: sink Value) {.base.} =
+method put*(self: Live, idx: Natural, val: sink Value) {.base.} =
   raiseAssert "put(self: Live, idx: int, val: sink Value) not implemented"
 
-method delete*(self: Live, idx: int) {.base.} =
+method insert*(self: Live, val: sink Value, idx: Natural) {.base.} =
+  raiseAssert "insert(self: Live, val: sink Value, idx: int) not implemented"
+
+method delete*(self: Live, idx: Natural) {.base.} =
   raiseAssert "delete(self: Live, idx: int) not implemented"
 
 method add*(self: Live, val: sink Value) {.base.} =
@@ -692,6 +700,9 @@ method put*(self: Live, key, val: sink Value) {.base.} =
 
 method delete*(self: Live, key: Value) {.base.} =
   raiseAssert "delete(self: Live, key: Value) not implemented"
+
+method keys*(self: Live): (iterator(): lent Value {.raises: [], gcSafe.}) {.base.} =
+  iterator(): lent Value = discard
 
 # Set protocol
 
@@ -1340,6 +1351,10 @@ proc `~`*(self: sink Value): Value =
   `mark=`(self, false)
   self
 
+# ================
+# Indexed Protocol
+# ================
+
 proc `[]`*(self: Value, idx: int): lent Value =
   doAssert self.kind in {bList, bRec, bLive}, "cannot index value"
   if self.isLive:
@@ -1358,6 +1373,15 @@ proc `[]=`*(self: var Value, idx: int, val: sink Value) =
     doAssert idx < self.seqVal.len, "out of bounds"
     self.seqVal[idx] = val
 
+proc insert*(self: var Value, val: sink Value, idx: int) =
+  doAssert self.kind in {bList, bRec, bLive}, "invalid pos assignment"
+  doAssert not val.isNone, "cannot set a none value"
+  if self.isLive:
+    self.liveVal.insert(val, idx)
+  else:
+    doAssert idx <= self.seqVal.len, "out of bounds"
+    self.seqVal.insert(val, idx)
+
 proc delete*(self: var Value, idx: int) =
   doAssert self.kind in {bList, bRec, bLive}, "invalid delete(int)"
   case self.kind
@@ -1366,6 +1390,21 @@ proc delete*(self: var Value, idx: int) =
   of bLive:
     self.liveVal.delete(idx)
   else: discard
+
+proc add*(self: var Value, val: sink Value) =
+  doAssert self.kind in {bList, bRec, bLive}, "invalid add"
+  if val.isNone:
+    return
+  case self.kind
+  of bList, bRec:
+    self.seqVal.add val
+  of bLive:
+    self.liveVal.add val
+  else: discard
+
+# ================
+# Associative Protocol
+# ================
 
 proc contains*(self, key: Value): bool =
   if isNone self or key:
@@ -1409,6 +1448,24 @@ proc delete*(self: var Value, key: Value) =
   else:
     self.dictVal.delete(key)
 
+iterator keys*(v: Value): lent Value =
+  case v.kind
+  of bDict:
+    for i in 0 ..< v.dictVal.len:
+      yield v.dictVal.data[i].key
+  of bSet:
+    for i in 0 ..< v.setVal.len:
+      yield v.setVal.data[i]
+  of bLive:
+    let each = v.liveVal.keys
+    for k in each():
+      yield k
+  else: discard
+
+# ================
+# Set Protocol
+# ================
+
 proc incl*(self: var Value, val: sink Value) =
   doAssert self.kind in {bSet, bLive}, "invalid incl"
   if val.isNone:
@@ -1427,29 +1484,18 @@ proc excl*(self: var Value, val: sink Value) =
   else:
     self.setVal.excl val
 
-proc add*(self: var Value, val: sink Value) =
-  doAssert self.kind in FrameKinds or self.isLive, "invalid add"
-  if val.isNone:
-    return
-  case self.kind
-  of bList, bRec:
-    self.seqVal.add val
-  of bDict:
-    self[val[0]] = val[1]
-  of bSet:
-    self.setVal.incl val
-  of bLive:
-    self.liveVal.add val
-  else: discard
+# ================
+# Constructors
+# ================
+
+template None*: Value =
+  Value()
 
 template null*: Value =
   Value(kind: bNil)
 
 template null*(m: bool): Value =
   Value(kind: bNil, mark: m)
-
-template None*: Value =
-  Value()
 
 proc Num*(n: SomeInteger, mark = false): Value =
   Value(kind: bNum, mark: mark, numVal: initNum(n))
@@ -1469,18 +1515,18 @@ proc Sym*(s: sink string, mark = false): Value =
 proc Bytes*(s: sink string, mark = false): Value =
   Value(kind: bBytes, mark: mark, strVal: s)
 
-proc List*(els: sink seq[Value], mark = false): Value =
+proc List*(els: sink seq[Value] = @[], mark = false): Value =
   Value(kind: bList, mark: mark, seqVal: els)
 
 proc Rec*(els: sink seq[Value], mark = false): Value =
   doAssert els.len > 0, "record missing head"
   Value(kind: bRec, mark: mark, seqVal: els)
 
-proc Dict*(els: sink seq[(Value, Value)],
+proc Dict*(els: sink seq[(Value, Value)] = @[],
            mark = false, sorted = false, unique = false): Value =
   Value(kind: bDict, mark: mark, dictVal: els.toBDict(sorted, unique))
 
-proc Set*(els: sink seq[Value],
+proc Set*(els: sink seq[Value] = @[],
           mark = false, sorted = false, unique = false): Value =
   Value(kind: bSet, mark: mark, setVal: els.toBSet(sorted, unique))
 
